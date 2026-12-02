@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import shutil
 import subprocess
@@ -257,14 +257,29 @@ def _capture_vcvars64(vcvars_bat: Path, base_env: dict[str, str]) -> dict[str, s
     return captured
 
 
+def _cl_target_architecture(cl_path: str, banner: str) -> str | None:
+    match = re.search(r"\bfor\s+(x64|x86|ARM64|ARM)\b", banner, re.IGNORECASE)
+    if match:
+        return match.group(1).lower()
+
+    # The compiler directory identifies the target even with a localized banner.
+    compiler = PureWindowsPath(cl_path)
+    target = compiler.parent.name.lower()
+    host = compiler.parent.parent.name.lower()
+    if (compiler.name.lower() == "cl.exe"
+            and host in {"hostx64", "hostx86", "hostarm64"}
+            and target in {"x64", "x86", "arm64", "arm"}):
+        return target
+    return None
+
+
 def _is_x64_cl_ready(env: dict[str, str]) -> bool:
     cl_path = shutil.which("cl", path=_env_get(env, "PATH") or None)
     if not cl_path:
         return False
     code, stdout, stderr = _probe_tool([cl_path], env=env)
     banner = ((stderr or "") + "\n" + (stdout or "")).strip()
-    arch_match = re.search(r"\bfor\s+(x64|x86|ARM64|ARM)\b", banner, re.IGNORECASE)
-    if code is None or not arch_match or arch_match.group(1).lower() != "x64":
+    if code is None or _cl_target_architecture(cl_path, banner) != "x64":
         return False
     inc, libs, _, _ = _check_windows_sdk_env(env)
     return inc and libs
@@ -419,7 +434,7 @@ def inspect_toolchain(auto_discover: bool = True, base_env: dict[str, str] | Non
     else:
         code, stdout, _ = _probe_tool([ninja_exe, "--version"], env=env)
         version = (stdout or "").strip().splitlines()[0].strip() if stdout else ""
-        if code == 0 and re.fullmatch(r"[0-9][0-9A-Za-z._+-]{0,31}", version):
+        if code == 0 and re.fullmatch(r"\d+\.\d+(?:[._+-][0-9A-Za-z._+-]+)?", version):
             ninja_info["available"] = True
             ninja_info["compatible"] = True
             ninja_info["version"] = version
@@ -437,11 +452,9 @@ def inspect_toolchain(auto_discover: bool = True, base_env: dict[str, str] | Non
         code, stdout, stderr = _probe_tool([cl_exe], env=env)
         banner = ((stderr or "") + "\n" + (stdout or "")).strip()
         ver_match = re.search(r"(\d+\.\d+\.\d+(?:\.\d+)?)", banner)
-        arch_match = re.search(r"\bfor\s+(x64|x86|ARM64|ARM)\b", banner, re.IGNORECASE)
         if ver_match:
             msvc_info["version"] = ver_match.group(1)
-        if arch_match:
-            msvc_info["architecture"] = arch_match.group(1).lower()
+        msvc_info["architecture"] = _cl_target_architecture(cl_exe, banner)
         if code is not None and (ver_match or "Microsoft" in banner):
             msvc_info["available"] = True
             if msvc_info["architecture"] == "x64":

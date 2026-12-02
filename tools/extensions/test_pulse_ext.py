@@ -972,6 +972,30 @@ class CliTests(unittest.TestCase):
                     self.assertEqual(res_bad["error"]["code"], "invalid_version", bad)
                     self.assertFalse((root / "bad.json").exists())
 
+    def test_toolchain_recognizes_localized_msvc_and_extended_ninja_version(self):
+        ninja_version = "1.13.0.git.kitware.jobserver-pipe-1"
+        for architecture in ("x64", "x86"):
+            with self.subTest(architecture=architecture):
+                resolved = {
+                    "env": {},
+                    "auto_discovered": False,
+                    "cmake_executable": "cmake.exe",
+                    "ninja_executable": "ninja.exe",
+                    "cl_executable": f"C:/MSVC/bin/Hostx64/{architecture}/cl.exe",
+                }
+                probes = [
+                    (0, "cmake version 4.4.3", ""),
+                    (0, ninja_version + "\n", ""),
+                    (0, "", f"用于 {architecture} 的 Microsoft C/C++ 优化编译器 19.44.35228 版"),
+                ]
+                with patch.object(cli.msvc_env, "resolve_build_environment", return_value=resolved), \
+                        patch.object(cli.msvc_env, "_probe_tool", side_effect=probes), \
+                        patch.object(cli.msvc_env, "_check_windows_sdk_env", return_value=(True, True, "10.0.26100.0", "")):
+                    report = cli.msvc_env.inspect_toolchain()
+                self.assertEqual(report["ninja"]["version"], ninja_version)
+                self.assertEqual(report["msvc"]["architecture"], architecture)
+                self.assertEqual(report["ready"], architecture == "x64")
+
     def test_build_and_test_subcommands_support_auto_msvc_and_headless_harness(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
