@@ -481,11 +481,12 @@ void TestPlaceholderFlyoutFills() {
           "a placeholder-only flyout is given time to fill");
 }
 
-// Extension whose Initialize fails (WorkFolders, Portable Devices, Library
-// Location on a file) — the default Shell menu drops it, so does Pulse.
-class InitFailingExtension final : public IShellExtInit, public IContextMenu {
+class InitTestExtension final : public IShellExtInit, public IContextMenu {
 public:
     HRESULT init_result = E_FAIL;
+    PCIDLIST_ABSOLUTE init_folder = nullptr;
+    IDataObject* init_data = nullptr;
+    HKEY init_assoc = nullptr;
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
@@ -500,7 +501,10 @@ public:
     }
     ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
     ULONG STDMETHODCALLTYPE Release() override { return --refs_; }
-    HRESULT STDMETHODCALLTYPE Initialize(PCIDLIST_ABSOLUTE, IDataObject*, HKEY) override {
+    HRESULT STDMETHODCALLTYPE Initialize(PCIDLIST_ABSOLUTE folder, IDataObject* data, HKEY assoc) override {
+        init_folder = folder;
+        init_data = data;
+        init_assoc = assoc;
         return init_result;
     }
     HRESULT STDMETHODCALLTYPE QueryContextMenu(HMENU, UINT, UINT, UINT, UINT) override {
@@ -518,18 +522,49 @@ private:
 
 void TestInitializeFailureDropsExtension() {
     pulse::shell::CtxBind bind;
-    InitFailingExtension failing;
+    InitTestExtension failing;
     IContextMenu* menu = reinterpret_cast<IContextMenu*>(1);
     const HRESULT hr = pulse::shell::InitContextMenuExtension(
         static_cast<IShellExtInit*>(&failing), bind, &menu);
     Check(hr == E_FAIL && !menu && failing.refs() == 1,
           "an extension whose Initialize fails is dropped");
-    InitFailingExtension ok;
+    InitTestExtension ok;
     ok.init_result = S_OK;
     const HRESULT ok_hr = pulse::shell::InitContextMenuExtension(
         static_cast<IShellExtInit*>(&ok), bind, &menu);
     Check(SUCCEEDED(ok_hr) && menu, "an initialized extension yields its menu");
     if (menu) menu->Release();
+}
+
+void TestClassicMenuContext() {
+    wchar_t module_path[32768]{};
+    const DWORD length = GetModuleFileNameW(nullptr, module_path, ARRAYSIZE(module_path));
+    if (length == 0 || length >= ARRAYSIZE(module_path)) {
+        Check(false, "locate the read-only selection fixture");
+        return;
+    }
+    const std::wstring file(module_path, length);
+    const std::wstring folder = file.substr(0, file.find_last_of(L'\\') + 1);
+    auto check_context = [](const std::wstring& path, bool background, const char* label) {
+        pulse::shell::CtxBind bind;
+        if (!pulse::shell::BindCtxSelection({path}, background, bind) ||
+            !bind.folder || !bind.data || !bind.assoc) {
+            Check(false, label);
+            return;
+        }
+        InitTestExtension extension;
+        extension.init_result = S_OK;
+        IContextMenu* menu = nullptr;
+        const HRESULT hr = pulse::shell::InitContextMenuExtension(
+            static_cast<IShellExtInit*>(&extension), bind, &menu);
+        Check(SUCCEEDED(hr) && menu && extension.init_assoc == bind.assoc &&
+              extension.init_folder == (background ? bind.folder : nullptr) &&
+              extension.init_data == (background ? nullptr : bind.data), label);
+        if (menu) menu->Release();
+    };
+    check_context(file, false, "classic file menu receives the selection without a drop target");
+    check_context(folder, false, "classic selected-folder menu receives the selection without a drop target");
+    check_context(folder, true, "classic background menu receives the folder without a selection");
 }
 
 // A drive reads Drive + Folder; a folder Directory + Folder + AllFilesystem-
@@ -1060,6 +1095,12 @@ void TestMultiVerbExplorerCommandSharingClsid() {
 
 int wmain(int argc, wchar_t** argv) {
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 2;
+    if (argc > 1 && wcscmp(argv[1], L"--classic-init") == 0) {
+        TestClassicMenuContext();
+        TestInitializeFailureDropsExtension();
+        CoUninitialize();
+        return passed ? 0 : 1;
+    }
     if (argc > 1 && wcscmp(argv[1], L"--sendto-icons") == 0) {
         TestNativeSendToItems(); TestNativeSendToMerge(); TestNativeSendToIcons();
         CoUninitialize(); return passed ? 0 : 1;
@@ -1085,6 +1126,7 @@ int wmain(int argc, wchar_t** argv) {
     TestFileHandlerKeys();
     TestSendToFillsAsync();
     TestPlaceholderFlyoutFills();
+    TestClassicMenuContext();
     TestInitializeFailureDropsExtension();
     TestLocationHandlerKeys();
     TestOpenWithForPrograms();

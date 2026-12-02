@@ -704,11 +704,14 @@ HRESULT InitContextMenuExtension(IUnknown* extension, const CtxBind& bind, ICont
     if (!extension) return E_INVALIDARG;
     IShellExtInit* init = nullptr;
     if (SUCCEEDED(extension->QueryInterface(IID_PPV_ARGS(&init))) && init) {
+        // A shortcut menu identifies either selected items or a folder background.
+        // A folder alongside selected items means a drop target to handlers such as FastCopy.
+        const HRESULT hr = init->Initialize(bind.background ? bind.folder : nullptr,
+                                            bind.background ? nullptr : bind.data, bind.assoc);
+        init->Release();
         // Called anyway, WorkFolders (E_INVALIDARG), Portable Devices and
         // Library Location (E_FAIL) still add 立即同步 / 以便携式设备方式打开 /
         // 包含到库中 that Explorer never shows; Open With fails on a drive.
-        const HRESULT hr = init->Initialize(bind.folder, bind.data, bind.assoc);
-        init->Release();
         if (FAILED(hr)) return hr;
     }
     const HRESULT hr = extension->QueryInterface(IID_PPV_ARGS(menu));
@@ -891,6 +894,7 @@ std::vector<CtxHandlerDesc> EnumerateCtxHandlers(
 bool BindCtxSelection(const std::vector<std::wstring>& paths, bool background,
                       CtxBind& out) {
     if (paths.empty()) return false;
+    out.background = background;
     if (background) {
         if (FAILED(pulse::shell_id::ParseId(ToParsingPath(paths.front()), &out.folder)) || !out.folder)
             return false;

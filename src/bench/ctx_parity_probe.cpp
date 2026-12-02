@@ -786,8 +786,7 @@ int ProbeStartPinConflict(const std::wstring& path) {
             IShellExtInit* init = nullptr;
             hr = CoCreateInstance(desc.clsid, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&init));
             if (SUCCEEDED(hr)) {
-                hr = init->Initialize(selection.folder, selection.data, selection.assoc);
-                if (SUCCEEDED(hr)) hr = init->QueryInterface(IID_PPV_ARGS(&slot.menu));
+                hr = pulse::shell::InitContextMenuExtension(init, selection, &slot.menu);
                 init->Release();
             }
             if (SUCCEEDED(hr)) {

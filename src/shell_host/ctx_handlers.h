@@ -79,6 +79,7 @@ struct CtxBind {
     IDataObject* data = nullptr;
     PIDLIST_ABSOLUTE folder = nullptr;
     HKEY assoc = nullptr;
+    bool background = false;
     ~CtxBind();
     CtxBind() = default;
     CtxBind(const CtxBind&) = delete;
