@@ -1493,6 +1493,7 @@ struct WindowViewModel {
     // 高级 > 下载源 (app::UpdateSource) and 测速: per row (mirror 1, mirror 2, GitHub)
     // milliseconds, or -1 not run, -2 running, -3 failed; the system proxy GitHub uses.
     uint32_t settings_pack_download_source = 0;
+    bool settings_pack_speed_test_enabled = false;
     int settings_pack_speed_ms[3]{-1, -1, -1};
     std::wstring settings_pack_proxy;
     int settings_theme = 0; // system, light, dark

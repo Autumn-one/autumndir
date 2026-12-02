@@ -100,6 +100,7 @@ struct FluentMenuItem {
     bool group_tint = false, group_start = false, group_end = false;
     bool primary = false;
     StoreIcon trailing_vector_icon = StoreIcon::None; // always visible trailing action
+    std::wstring shell_clsid;     // identity of a Shell row while it is refreshed
 
 };
 

@@ -29,6 +29,8 @@ struct CtxHandlerDesc {
     // Drive roots: Explorer's drive menu has no 发送到, but the default menu
     // still supplies 创建快捷方式 / 格式化 / BitLocker.
     bool default_menu_only = false;
+    bool packaged = false;
+    std::wstring server_path;
 };
 
 struct CtxItemOut {
@@ -46,6 +48,7 @@ struct CtxItemOut {
     // as premultiplied BGRA; null when the handler supplies no icon pixels.
     common::MenuIconRef icon;
     uint8_t depth = 0;          // preorder tree depth; legacy child rows default to 1
+    bool packaged = false;
 };
 
 struct CtxHandlerSlot {
@@ -69,6 +72,7 @@ struct CtxHandlerSlot {
     // A phone item's menu (the shell's own). Pulse has no 固定到快速访问 row
     // for it (its pins need a real path), so the native row stays.
     bool shell_namespace = false;
+    bool packaged = false;
 };
 
 struct CtxBind {

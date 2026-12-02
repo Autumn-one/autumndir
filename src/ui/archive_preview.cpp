@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cwctype>
+#include <unordered_map>
+#include <utility>
 
 namespace pulse::ui {
 namespace {
@@ -95,6 +97,9 @@ std::wstring LowerExt(const std::wstring& name) {
 // ---------------------------------------------------------------- model
 
 void ArchivePreview::Clear() {
+    CancelPress();
+    ClearSelection();
+    app::ClearMarqueeScratch(selected_nodes_);
     payload_identity_.reset();
     parsed_ = false;
     decltype(payload_){}.swap(payload_);
@@ -110,10 +115,10 @@ void ArchivePreview::Clear() {
     any_encrypted_ = false;
     folder_ = counting_ = false;
     scroll_ = 0.0f;
-    hover_ = selected_ = -1;
+    hover_ = drop_hover_ = -1;
     grid_dir_ = -1;
-    scrollbar_drag_ = false;
-    scrollbar_hover_ = false;
+    EndScrollbarDrag();
+    scrollbar_hover_ = slider_hover_ = sort_menu_request_ = false;
 }
 
 bool ArchivePreview::SetPayload(const std::shared_ptr<const std::wstring>& payload, const std::wstring& file_name, uint64_t file_size) {
@@ -141,10 +146,20 @@ bool ArchivePreview::SetPayloadImpl(const std::wstring& payload, const std::wstr
         file_size_ = file_size;
         return true;
     }
-    // A refreshed listing of the same file (a folder's full count) keeps the
-    // thumbnail view in its folder.
+    // The full folder count can replace the first listing while it is in use.
     const bool same_file = parsed_ && file_name == file_name_;
     const std::wstring keep_dir = same_file ? GridFolderPath() : std::wstring{};
+    const bool keep_folder_state = same_file && folder_ && counting_;
+    const std::wstring keep_filter = keep_folder_state ? filter_ : std::wstring{};
+    const float keep_scroll = keep_folder_state ? scroll_ : 0.0f;
+    std::unordered_map<std::wstring, bool> keep_selected;
+    std::wstring keep_focus, keep_anchor;
+    if (keep_folder_state) {
+        CancelPress();
+        for (int node : selected_nodes_) keep_selected.emplace(NodePath(node), nodes_[node].dir);
+        if (focus_row_ >= 0) keep_focus = NodePath(visible_[focus_row_]);
+        if (anchor_node_ >= 0) keep_anchor = NodePath(anchor_node_);
+    }
     Clear();
     if (payload.rfind(L"PULSEARC\t1\t", 0) != 0) return false;
     StorePayload(payload, std::move(owner));
@@ -299,7 +314,29 @@ bool ArchivePreview::SetPayloadImpl(const std::wstring& payload, const std::wstr
             if (nodes_[i].dir && NodePath(i) == keep_dir) { grid_dir_ = i; break; }
     parsed_ = true;
     SortNodes();
+    int focus_node = -1;
+    if (folder_ && keep_folder_state) {
+        if (!keep_filter.empty()) SetFilter(keep_filter);
+        if (!keep_selected.empty() || !keep_focus.empty() || !keep_anchor.empty()) {
+            for (int i = 0; i < static_cast<int>(nodes_.size()); ++i) {
+                const auto path = NodePath(i);
+                if (path == keep_focus) focus_node = i;
+                if (path == keep_anchor) anchor_node_ = i;
+                const auto selected = keep_selected.find(path);
+                if (selected == keep_selected.end() || selected->second != nodes_[i].dir) continue;
+                selected_nodes_.insert(i);
+                if (!grid_)
+                    for (int parent = nodes_[i].parent; parent >= 0; parent = nodes_[parent].parent)
+                        nodes_[parent].open = true;
+            }
+        }
+        scroll_ = keep_scroll;
+    }
     RebuildVisible();
+    if (focus_node >= 0) {
+        const auto focus = std::find(visible_.begin(), visible_.end(), focus_node);
+        if (focus != visible_.end()) focus_row_ = static_cast<int>(focus - visible_.begin());
+    }
     return true;
 }
 
@@ -378,14 +415,6 @@ bool ArchivePreview::TakeSortMenuRequest(D2D1_RECT_F* anchor) {
     return true;
 }
 
-bool ArchivePreview::DragItem(std::wstring* member, uint64_t* bytes) const {
-    if (folder_ || selected_ < 0 || selected_ >= static_cast<int>(visible_.size())) return false;
-    const int node = visible_[selected_];
-    if (member) *member = NodePath(node);
-    if (bytes) *bytes = nodes_[node].size;
-    return true;
-}
-
 std::wstring ArchivePreview::DropFolderAt(float x, float y) {
     drop_hover_ = -1;
     const int row = RowAt(x, y);
@@ -401,16 +430,36 @@ std::wstring ArchivePreview::DropFolderAt(float x, float y) {
 }
 
 bool ArchivePreview::Release(float x, float y) {
-    const int node = pending_;
-    pending_ = -1;
-    if (node < 0 || node >= static_cast<int>(nodes_.size())) return false;
+    if (!HasPress()) return false;
+    const int node = std::exchange(pending_node_, -1);
+    const bool ctrl = marquee_.pending && marquee_.toggle;
+    const bool range = marquee_.pending && press_shift_;
+    const bool boxed = marquee_.active;
+    marquee_.Reset();
+    if (boxed) {
+        const auto first = std::find_if(visible_.begin(), visible_.end(),
+            [this](int entry) { return selected_nodes_.contains(entry); });
+        focus_row_ = first == visible_.end() ? -1 : static_cast<int>(first - visible_.begin());
+        anchor_node_ = first == visible_.end() ? -1 : *first;
+        return true;
+    }
+    if (!Inside(tree_rect_, x, y)) return false;
     const int row = RowAt(x, y);
-    if (row < 0 || visible_[row] != node) return false;
-    if (grid_) return EnterGridFolder(node);
-    if (!filter_.empty()) return false;
-    nodes_[node].open = !nodes_[node].open;
-    RebuildVisible();
+    if (node != (row >= 0 ? visible_[row] : -1)) return false;
+    SelectClick(row, ctrl, range);
+    if (row < 0 || ctrl || range || !nodes_[node].dir) return true;
+    if (filter_.empty()) {
+        if (grid_) return EnterGridFolder(node);
+        nodes_[node].open = !nodes_[node].open;
+        RebuildVisible();
+    }
     return true;
+}
+
+void ArchivePreview::CancelPress() {
+    pending_node_ = -1;
+    if (marquee_.active) selected_nodes_.swap(marquee_.before);
+    marquee_.Reset();
 }
 
 std::wstring ArchivePreview::NodePath(int index) const {
@@ -421,8 +470,20 @@ std::wstring ArchivePreview::NodePath(int index) const {
 }
 
 std::wstring ArchivePreview::SelectedPath() const {
-    if (selected_ < 0 || selected_ >= static_cast<int>(visible_.size())) return {};
-    return NodePath(visible_[selected_]);
+    return SelectionCount() == 1 ? NodePath(*selected_nodes_.begin()) : std::wstring{};
+}
+
+std::vector<ArchivePreview::SelectedEntry> ArchivePreview::SelectedEntries() const {
+    std::vector<SelectedEntry> entries;
+    entries.reserve(SelectionCount());
+    for (int index : visible_) {
+        if (!selected_nodes_.contains(index)) continue;
+        const Node& node = nodes_[index];
+        int parent = node.parent;
+        while (parent >= 0 && !selected_nodes_.contains(parent)) parent = nodes_[parent].parent;
+        entries.push_back({NodePath(index), node.size, node.dir, parent >= 0});
+    }
+    return entries;
 }
 
 std::wstring ArchivePreview::GridFolderPath() const {
@@ -431,7 +492,7 @@ std::wstring ArchivePreview::GridFolderPath() const {
 
 bool ArchivePreview::SetGridMode(bool on) {
     if (grid_ == on) return false;
-    const int keep = (selected_ >= 0 && selected_ < static_cast<int>(visible_.size())) ? visible_[selected_] : -1;
+    const int keep = focus_row_ >= 0 ? visible_[focus_row_] : -1;
     grid_ = on;
     g_grid_default = on;
     // Thumbnails open on the selected item's folder; the tree opens down to
@@ -454,7 +515,7 @@ bool ArchivePreview::CanGoUp() const noexcept {
 bool ArchivePreview::EnterGridFolder(int index) {
     if (index < 0 || !nodes_[index].dir || !filter_.empty()) return false;
     grid_dir_ = index;
-    selected_ = hover_ = -1;
+    ClearSelection();
     scroll_ = 0.0f;
     RebuildVisible();
     return true;
@@ -464,11 +525,11 @@ bool ArchivePreview::GridUp() {
     if (!CanGoUp()) return false;
     const int from = grid_dir_;
     grid_dir_ = nodes_[from].parent;
-    selected_ = hover_ = -1;
+    ClearSelection();
     scroll_ = 0.0f;
     RebuildVisible();
     const auto it = std::find(visible_.begin(), visible_.end(), from);
-    if (it != visible_.end()) selected_ = static_cast<int>(it - visible_.begin());
+    if (it != visible_.end()) SelectOnly(static_cast<int>(it - visible_.begin()));
     RevealSelection();
     return true;
 }
@@ -500,8 +561,8 @@ void ArchivePreview::AppendVisible(int index) {
 }
 
 void ArchivePreview::RebuildVisible() {
-    const int keep = (selected_ >= 0 && selected_ < static_cast<int>(visible_.size()))
-        ? visible_[selected_] : -1;
+    CancelPress();
+    const int keep = focus_row_ >= 0 ? visible_[focus_row_] : -1;
     visible_.clear();
     if (grid_) {
         // Thumbnails: the current folder's items; a search lists every match.
@@ -518,10 +579,18 @@ void ArchivePreview::RebuildVisible() {
     } else {
         for (int r : roots_) AppendVisible(r);
     }
-    selected_ = -1;
-    if (keep >= 0) {
-        const auto it = std::find(visible_.begin(), visible_.end(), keep);
-        if (it != visible_.end()) selected_ = static_cast<int>(it - visible_.begin());
+    focus_row_ = -1;
+    if (keep >= 0 || anchor_node_ >= 0 || HasSelection()) {
+        std::unordered_set<int> retained;
+        bool anchor_visible = false;
+        for (int row = 0; row < static_cast<int>(visible_.size()); ++row) {
+            const int node = visible_[row];
+            if (node == keep) focus_row_ = row;
+            if (node == anchor_node_) anchor_visible = true;
+            if (selected_nodes_.contains(node)) retained.insert(node);
+        }
+        if (!anchor_visible) anchor_node_ = -1;
+        selected_nodes_.swap(retained);
     }
     hover_ = -1;
     scrollbar_drag_ = false;
@@ -545,8 +614,9 @@ bool ArchivePreview::SetFilter(const std::wstring& query) {
             if (n.match && n.parent >= 0) nodes_[n.parent].match = true;
         }
     }
+    CancelPress();
+    ClearSelection();
     scroll_ = 0.0f;
-    selected_ = -1;
     RebuildVisible();
     return true;
 }
@@ -614,7 +684,6 @@ bool ArchivePreview::ScrollbarMouseDown(float x, float y) {
     slider_drag_ = false;
     if (grid_ && Inside(slider_hit_, x, y)) {
         slider_drag_ = true;
-        pending_ = -1;
         SetTileFromX(x);
         return true;
     }
@@ -652,42 +721,89 @@ void ArchivePreview::DrawScrollbar(ID2D1DeviceContext* dc, const Theme& theme) {
     Fill(dc, bar.thumb, 2.0f * scale_, WithAlpha(theme.text, alpha));
 }
 
-bool ArchivePreview::Contains(float x, float y) const noexcept {
-    return x >= view_rect_.left && x < view_rect_.right && y >= view_rect_.top &&
-           y < view_rect_.bottom;
-}
-
 int ArchivePreview::TileAt(float x, float y) const {
     if (!Inside(tree_rect_, x, y) || tile_w_ <= 0.0f) return -1;
     const int col = static_cast<int>((x - tree_rect_.left) / tile_w_);
     const int row = static_cast<int>((y - tree_rect_.top + scroll_) / TileHeight());
     if (col < 0 || col >= grid_cols_ || row < 0) return -1;
     const int index = row * grid_cols_ + col;
-    return index < static_cast<int>(visible_.size()) ? index : -1;
+    return index < static_cast<int>(visible_.size()) && Inside(ItemBounds(index), x, y) ? index : -1;
 }
 
 int ArchivePreview::RowAt(float x, float y) const {
     if (grid_) return TileAt(x, y);
-    if (x < tree_rect_.left || x >= tree_rect_.right || y < tree_rect_.top ||
-        y >= tree_rect_.bottom)
-        return -1;
+    if (!Inside(DetailsContentRect(tree_rect_, scale_), x, y)) return -1;
     const int row = static_cast<int>((y - tree_rect_.top + scroll_) / RowHeight());
     return row >= 0 && row < static_cast<int>(visible_.size()) ? row : -1;
 }
 
 bool ArchivePreview::SelectedIsDirectory() const {
-    return selected_ >= 0 && selected_ < static_cast<int>(visible_.size()) && nodes_[visible_[selected_]].dir;
+    return SelectionCount() == 1 && nodes_[*selected_nodes_.begin()].dir;
+}
+
+bool ArchivePreview::IsSelected(int row) const noexcept {
+    return row >= 0 && selected_nodes_.contains(visible_[row]);
+}
+
+bool ArchivePreview::IsSingleSelectionAt(float x, float y) const {
+    return SelectionCount() == 1 && IsSelected(RowAt(x, y));
+}
+
+void ArchivePreview::ClearSelection() {
+    selected_nodes_.clear();
+    focus_row_ = anchor_node_ = -1;
+}
+
+void ArchivePreview::SelectOnly(int row) {
+    ClearSelection();
+    if (row < 0) return;
+    focus_row_ = row;
+    anchor_node_ = visible_[row];
+    selected_nodes_.insert(anchor_node_);
+}
+
+void ArchivePreview::SelectAll() {
+    if (visible_.empty()) return;
+    selected_nodes_.insert(visible_.begin(), visible_.end());
+    if (focus_row_ < 0) focus_row_ = 0;
+    if (anchor_node_ < 0) anchor_node_ = visible_[focus_row_];
+}
+
+void ArchivePreview::SelectClick(int row, bool ctrl, bool shift) {
+    if (row < 0) {
+        if (!ctrl && !shift) ClearSelection();
+        return;
+    }
+    const int node = visible_[row];
+    if (shift) {
+        const auto anchor = std::find(visible_.begin(), visible_.end(), anchor_node_);
+        if (anchor == visible_.end() && !ctrl) { SelectOnly(row); return; }
+        if (anchor == visible_.end()) anchor_node_ = node;
+        const int from = anchor == visible_.end() ? row : static_cast<int>(anchor - visible_.begin());
+        if (!ctrl) selected_nodes_.clear();
+        const auto [first, last] = std::minmax(from, row);
+        selected_nodes_.insert(visible_.begin() + first, visible_.begin() + last + 1);
+    } else if (ctrl) {
+        if (!selected_nodes_.erase(node)) selected_nodes_.insert(node);
+        anchor_node_ = node;
+    } else {
+        SelectOnly(row);
+    }
+    focus_row_ = row;
 }
 
 bool ArchivePreview::SelectAt(float x, float y) {
-    selected_ = RowAt(x, y);
-    if (selected_ < 0) return false;
-    RevealSelection();
-    return true;
+    const int row = RowAt(x, y);
+    if (!IsSelected(row)) SelectOnly(row);
+    if (row >= 0) {
+        focus_row_ = row;
+        RevealSelection();
+    }
+    return row >= 0;
 }
 
-bool ArchivePreview::Click(float x, float y) {
-    pending_ = -1;
+bool ArchivePreview::Click(float x, float y, bool ctrl, bool shift, bool allow_drag_out) {
+    CancelPress();
     if (Inside(toggle_list_, x, y)) { SetGridMode(false); return true; }
     if (Inside(toggle_grid_, x, y)) { SetGridMode(true); return true; }
     if (Inside(sort_chip_, x, y)) { sort_menu_request_ = true; return true; }
@@ -701,13 +817,62 @@ bool ArchivePreview::Click(float x, float y) {
     if (!grid_ && Inside(head_size_, x, y)) return by(SortKey::Size);
     if (!grid_ && Inside(head_date_, x, y)) return by(SortKey::Date);
     if (grid_ && Inside(crumb_up_, x, y)) return GridUp();
+    if (!Inside(tree_rect_, x, y)) return false;
     const int row = RowAt(x, y);
-    if (row < 0) return false;
-    selected_ = row;
-    // A folder opens (thumbnails) or toggles (tree) on release (Release), so
-    // pressing it can start a drag-out instead.
-    if (nodes_[visible_[row]].dir) pending_ = visible_[row];
+    pending_node_ = row >= 0 ? visible_[row] : -1;
+    if (allow_drag_out && !folder_ && row >= 0 && !ctrl && !shift) {
+        if (!IsSelected(row)) SelectOnly(row);
+    } else {
+        press_shift_ = shift;
+        marquee_.Begin(selected_nodes_, focus_row_, anchor_node_, x, y, scroll_, ctrl, shift);
+    }
     return true;
+}
+
+D2D1_RECT_F ArchivePreview::ItemBounds(int row) const noexcept {
+    const float s = scale_;
+    if (!grid_) {
+        const float top = tree_rect_.top + row * RowHeight() - scroll_;
+        return R(tree_rect_.left + 2.0f * s, top + s, tree_rect_.right - 2.0f * s, top + RowHeight() - s);
+    }
+    const float top = tree_rect_.top + (row / grid_cols_) * TileHeight() - scroll_;
+    const float left = tree_rect_.left + (row % grid_cols_) * tile_w_;
+    const float pad = (tile_w_ - (std::min)(tile_w_, TileSizeDip() * s)) * 0.5f + 3.0f * s;
+    return R(left + pad, top + 3.0f * s, left + tile_w_ - pad, top + TileHeight() - 3.0f * s);
+}
+
+bool ArchivePreview::MoveMarquee(float x, float y, float slop_x, float slop_y) {
+    if (!(marquee_.pending || marquee_.active) || !marquee_.Move(x, y, slop_x, slop_y)) return false;
+    UpdateMarqueeSelection();
+    return true;
+}
+
+bool ArchivePreview::ScrollMarquee() {
+    if (!marquee_.active) return false;
+    const float edge = (std::min)(16.0f * scale_, (tree_rect_.bottom - tree_rect_.top) * 0.5f);
+    const float y = marquee_.cursor.y;
+    const float overflow = y < tree_rect_.top + edge ? y - tree_rect_.top - edge :
+        y > tree_rect_.bottom - edge ? y - tree_rect_.bottom + edge : 0.0f;
+    if (!ScrollPixels(std::clamp(overflow * 0.3f, -48.0f * scale_, 48.0f * scale_))) return false;
+    UpdateMarqueeSelection();
+    return true;
+}
+
+void ArchivePreview::UpdateMarqueeSelection() {
+    if (tree_rect_.left >= tree_rect_.right || tree_rect_.top >= tree_rect_.bottom) return;
+    const auto band = marquee_.Rect(scroll_, tree_rect_);
+    const int cols = grid_ ? grid_cols_ : 1;
+    const float height = grid_ ? TileHeight() : RowHeight();
+    const int first = (std::max)(0, static_cast<int>((band.top - tree_rect_.top + scroll_) / height) * cols);
+    const int last = (std::min)(static_cast<int>(visible_.size()),
+        (static_cast<int>((band.bottom - tree_rect_.top + scroll_) / height) + 1) * cols);
+    marquee_.hits.clear();
+    for (int row = first; row < last; ++row) {
+        const auto item = ItemBounds(row);
+        if (band.left < item.right && band.right > item.left && band.top < item.bottom && band.bottom > item.top)
+            marquee_.hits.push_back(visible_[row]);
+    }
+    marquee_.Apply(selected_nodes_, static_cast<int>(visible_.size()));
 }
 
 bool ArchivePreview::Hover(float x, float y) {
@@ -730,9 +895,9 @@ bool ArchivePreview::Leave() {
 }
 
 void ArchivePreview::RevealSelection() {
-    if (selected_ < 0) return;
+    if (focus_row_ < 0) return;
     const float h = grid_ ? TileHeight() : RowHeight();
-    const float top = grid_ ? static_cast<float>(selected_ / (std::max)(1, grid_cols_)) * h : selected_ * h;
+    const float top = (grid_ ? focus_row_ / (std::max)(1, grid_cols_) : focus_row_) * h;
     const float view = tree_rect_.bottom - tree_rect_.top;
     if (top < scroll_) scroll_ = top;
     else if (top + h > scroll_ + view) scroll_ = top + h - view;
@@ -745,20 +910,21 @@ bool ArchivePreview::GridKey(UINT vk) {
     const int last = static_cast<int>(visible_.size()) - 1;
     const int cols = (std::max)(1, grid_cols_);
     const int page = (std::max)(1, static_cast<int>((tree_rect_.bottom - tree_rect_.top) / TileHeight())) * cols;
+    int row = focus_row_;
     switch (vk) {
-    case VK_RIGHT: selected_ = selected_ < 0 ? 0 : (std::min)(last, selected_ + 1); break;
-    case VK_LEFT: selected_ = selected_ < 0 ? 0 : (std::max)(0, selected_ - 1); break;
-    case VK_DOWN: selected_ = selected_ < 0 ? 0 : (std::min)(last, selected_ + cols); break;
-    case VK_UP: selected_ = selected_ < 0 ? 0 : (std::max)(0, selected_ - cols); break;
-    case VK_NEXT: selected_ = (std::min)(last, (std::max)(0, selected_) + page); break;
-    case VK_PRIOR: selected_ = (std::max)(0, selected_ - page); break;
-    case VK_HOME: selected_ = 0; break;
-    case VK_END: selected_ = last; break;
+    case VK_RIGHT: row = row < 0 ? 0 : (std::min)(last, row + 1); break;
+    case VK_LEFT: row = row < 0 ? 0 : (std::max)(0, row - 1); break;
+    case VK_DOWN: row = row < 0 ? 0 : (std::min)(last, row + cols); break;
+    case VK_UP: row = row < 0 ? 0 : (std::max)(0, row - cols); break;
+    case VK_NEXT: row = (std::min)(last, (std::max)(0, row) + page); break;
+    case VK_PRIOR: row = (std::max)(0, row - page); break;
+    case VK_HOME: row = 0; break;
+    case VK_END: row = last; break;
     case VK_RETURN:
-        if (selected_ < 0 || !nodes_[visible_[selected_]].dir) return false;
-        return EnterGridFolder(visible_[selected_]);
+        return SelectedIsDirectory() && EnterGridFolder(*selected_nodes_.begin());
     default: return false;
     }
+    SelectOnly(row);
     RevealSelection();
     return true;
 }
@@ -768,43 +934,47 @@ bool ArchivePreview::Key(UINT vk) {
     if (visible_.empty()) return false;
     const int last = static_cast<int>(visible_.size()) - 1;
     const int page = (std::max)(1, static_cast<int>((tree_rect_.bottom - tree_rect_.top) / RowHeight()) - 1);
+    int row = focus_row_;
     switch (vk) {
-    case VK_DOWN: selected_ = selected_ < 0 ? 0 : (std::min)(last, selected_ + 1); break;
-    case VK_UP: selected_ = selected_ < 0 ? 0 : (std::max)(0, selected_ - 1); break;
-    case VK_NEXT: selected_ = (std::min)(last, (std::max)(0, selected_) + page); break;
-    case VK_PRIOR: selected_ = (std::max)(0, selected_ - page); break;
-    case VK_HOME: selected_ = 0; break;
-    case VK_END: selected_ = last; break;
+    case VK_DOWN: row = row < 0 ? 0 : (std::min)(last, row + 1); break;
+    case VK_UP: row = row < 0 ? 0 : (std::max)(0, row - 1); break;
+    case VK_NEXT: row = (std::min)(last, (std::max)(0, row) + page); break;
+    case VK_PRIOR: row = (std::max)(0, row - page); break;
+    case VK_HOME: row = 0; break;
+    case VK_END: row = last; break;
     case VK_RIGHT:
     case VK_LEFT: {
-        if (selected_ < 0) { selected_ = 0; break; }
-        Node& n = nodes_[visible_[selected_]];
+        if (row < 0) { row = 0; break; }
+        Node& n = nodes_[visible_[row]];
         if (!filter_.empty()) return false;
-        if (vk == VK_RIGHT) {
-            if (!n.dir) return false;
-            if (!n.open) { n.open = true; RebuildVisible(); }
-            else if (!n.kids.empty()) ++selected_;
-        } else if (n.dir && n.open) {
-            n.open = false;
+        const bool expand = vk == VK_RIGHT;
+        if (n.dir && n.open != expand) {
+            n.open = expand;
             RebuildVisible();
+            RevealSelection();
+            return true;
+        }
+        if (vk == VK_RIGHT) {
+            if (!n.dir || n.kids.empty()) return false;
+            ++row;
         } else if (n.parent >= 0) {
             const auto it = std::find(visible_.begin(), visible_.end(), n.parent);
-            if (it != visible_.end()) selected_ = static_cast<int>(it - visible_.begin());
+            if (it != visible_.end()) row = static_cast<int>(it - visible_.begin());
         } else {
             return false;
         }
         break;
     }
     case VK_RETURN: {
-        if (selected_ < 0) return false;
-        Node& n = nodes_[visible_[selected_]];
-        if (!n.dir || !filter_.empty()) return false;
+        if (!SelectedIsDirectory() || !filter_.empty()) return false;
+        Node& n = nodes_[*selected_nodes_.begin()];
         n.open = !n.open;
         RebuildVisible();
-        break;
+        return true;
     }
     default: return false;
     }
+    SelectOnly(row);
     RevealSelection();
     return true;
 }
@@ -1057,10 +1227,10 @@ void ArchivePreview::DrawTree(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, c
     for (int row = first; row <= last; ++row) {
         const Node& n = nodes_[visible_[row]];
         const float top = rect.top + row * rowH - scroll_;
-        const D2D1_RECT_F rowRect = R(rect.left, top, rect.right, top + rowH);
+        const auto row_rect = ItemBounds(row);
         const float cy = top + rowH * 0.5f;
-        if (row == selected_ || row == drop_hover_) Fill(dc, R(rowRect.left + 2.0f * s, top + 1.0f * s, rowRect.right - 2.0f * s, rowRect.bottom - 1.0f * s), 5.0f * s, theme.fill_selected);
-        else if (row == hover_) Fill(dc, R(rowRect.left + 2.0f * s, top + 1.0f * s, rowRect.right - 2.0f * s, rowRect.bottom - 1.0f * s), 5.0f * s, theme.fill_hover);
+        if (IsSelected(row) || row == drop_hover_) Fill(dc, row_rect, 5.0f * s, theme.fill_selected);
+        else if (row == hover_ && !marquee_.active) Fill(dc, row_rect, 5.0f * s, theme.fill_hover);
 
         // Indent guides.
         const float base = rect.left + 8.0f * s;
@@ -1135,6 +1305,7 @@ void ArchivePreview::DrawTree(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, c
             DrawText(dc, small_.Get(), pulse::format::ByteSize(n.packed), R(cx - packedW, top, cx, top + rowH),
                      theme.text_disabled, DWRITE_TEXT_ALIGNMENT_TRAILING);
     }
+    DrawMarquee(dc, theme);
     dc->PopAxisAlignedClip();
 
     // Overlay scrollbar.
@@ -1240,10 +1411,9 @@ void ArchivePreview::DrawGrid(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, c
             const Node& n = nodes_[node];
             const float left = rect.left + col * tile_w_;
             const float top = rect.top + row * tileH - scroll_;
-            const float pad = (tile_w_ - side - kTileMarginDip * s) * 0.5f;  // spare width, both sides
-            const D2D1_RECT_F cell = R(left + pad + 3.0f * s, top + 3.0f * s, left + tile_w_ - pad - 3.0f * s, top + tileH - 3.0f * s);
-            if (index == selected_ || index == drop_hover_) Fill(dc, cell, 8.0f * s, theme.fill_selected);
-            else if (index == hover_) Fill(dc, cell, 8.0f * s, theme.fill_hover);
+            const auto cell = ItemBounds(index);
+            if (IsSelected(index) || index == drop_hover_) Fill(dc, cell, 8.0f * s, theme.fill_selected);
+            else if (index == hover_ && !marquee_.active) Fill(dc, cell, 8.0f * s, theme.fill_hover);
             const D2D1_RECT_F art = R(left + (tile_w_ - side) * 0.5f, top + 9.0f * s,
                                       left + (tile_w_ + side) * 0.5f, top + 9.0f * s + side);
             // The main list's shell icon (folders, file types) where no
@@ -1277,9 +1447,19 @@ void ArchivePreview::DrawGrid(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, c
                      theme.text_disabled, DWRITE_TEXT_ALIGNMENT_CENTER);
         }
     }
+    DrawMarquee(dc, theme);
     dc->PopAxisAlignedClip();
 
     DrawScrollbar(dc, theme);
+}
+
+void ArchivePreview::DrawMarquee(ID2D1DeviceContext* dc, const Theme& theme) {
+    if (!marquee_.active || tree_rect_.left >= tree_rect_.right || tree_rect_.top >= tree_rect_.bottom) return;
+    const auto band = marquee_.Rect(scroll_, tree_rect_);
+    brush_->SetColor(WithAlpha(theme.accent, 0.16f));
+    dc->FillRectangle(band, brush_.Get());
+    brush_->SetColor(theme.accent);
+    dc->DrawRectangle(band, brush_.Get(), scale_);
 }
 
 float ArchivePreview::StateNoteHeight(float width) const {
@@ -1475,6 +1655,7 @@ std::wstring ArchivePreview::Hint() const {
 std::vector<std::wstring> ArchivePreview::StatusParts() const {
     std::vector<std::wstring> parts;
     if (!parsed_) return parts;
+    if (SelectionCount() > 1) parts.push_back(Fmt(StringId::SelectedCountFormat, static_cast<int>(SelectionCount())));
     const std::wstring at_least = incomplete_ || counting_ ? L"\x2265 " : L"";
     const std::wstring files = !filter_.empty()
         ? Fmt2(StringId::ArcMatches, static_cast<int>(filter_hits_), static_cast<int>(file_count_))

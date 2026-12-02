@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cmath>
 #include <filesystem>
+#include <string_view>
 #include <vector>
 
 template <typename T> using WrlPtr = Microsoft::WRL::ComPtr<T>;
@@ -64,7 +65,104 @@ std::wstring Workbook(size_t selected = 0, bool failed = false) {
     }
     return p;
 }
-void Run(pulse::ui::Compositor& compositor, bool dark, float scale, const wchar_t* language) {
+
+void RunArchiveSelection(pulse::ui::Compositor& compositor, ID2D1Bitmap1* bitmap,
+                         D2D1_RECT_F rect, const pulse::ui::Theme& theme, D2D1_COLOR_F bg,
+                         float scale, const std::wstring& tag) {
+    using pulse::ui::ArchivePreview;
+    auto* dc = compositor.Dc();
+    ArchivePreview archive;
+    const std::wstring files =
+        L"0\t-\t1\t-\t-\talpha.txt\n0\t-\t2\t-\t-\tbravo.txt\n"
+        L"0\t-\t3\t-\t-\tcharlie.txt\n0\t-\t4\t-\t-\tdelta.txt\n";
+    Check(archive.SetPayload(L"PULSEARC\t1\tDIR\t-\t2\n" + files, L"Sample folder", 10), "parse quick folder listing");
+    archive.SetGridMode(false);
+    archive.SetSort(ArchivePreview::SortKey::Name, false);
+    const auto draw = [&] {
+        dc->BeginDraw();
+        dc->Clear(bg);
+        archive.Draw(dc, &compositor, rect, theme, scale, true);
+        Check(SUCCEEDED(dc->EndDraw()), "draw selection in the production control");
+    };
+    const auto point_for = [&](const wchar_t* path, bool grid = false) -> D2D1_POINT_2F {
+        const float start = rect.left + (grid ? 4.0f : 32.0f) * scale;
+        const float end = grid ? rect.right : start + scale;
+        for (float y = rect.top; y < rect.bottom; y += scale)
+            for (float x = start; x < end; x += 4.0f * scale)
+                if (archive.SelectAt(x, y) && archive.SelectedPath() == path)
+                    return {x + (grid ? 8.0f * scale : 0.0f), y + 8.0f * scale};
+        return {};
+    };
+    const auto click = [&](D2D1_POINT_2F point, bool ctrl = false, bool shift = false) {
+        return archive.Click(point.x, point.y, ctrl, shift, true) && archive.Release(point.x, point.y);
+    };
+    const auto selected = [&] {
+        std::vector<std::wstring> paths;
+        for (const auto& entry : archive.SelectedEntries()) paths.push_back(entry.path);
+        return paths;
+    };
+    draw();
+    const auto alpha = point_for(L"alpha.txt"), bravo = point_for(L"bravo.txt");
+    const auto charlie = point_for(L"charlie.txt"), delta = point_for(L"delta.txt");
+    Check(click(alpha) && click(charlie, true) &&
+          selected() == std::vector<std::wstring>{L"alpha.txt", L"charlie.txt"}, "Ctrl selects disjoint rows");
+    Check(archive.SelectAt(alpha.x, alpha.y) && archive.SelectionCount() == 2,
+          "right-click on a selected row retains the group");
+    Check(click(charlie, true) && archive.SelectedPath() == L"alpha.txt", "Ctrl toggles an individual row off");
+    Check(click(alpha) && click(delta, false, true) && archive.SelectionCount() == 4 &&
+          click(charlie, false, true) && archive.SelectionCount() == 3, "Shift extends and shrinks around the anchor");
+
+    const float gutter = rect.left + 8.0f * scale;
+    const auto move_box = [&](D2D1_POINT_2F to) { return archive.MoveMarquee(to.x, to.y, 4.0f * scale, 4.0f * scale); };
+    Check(archive.Click(gutter, bravo.y, false, false, true) && move_box(delta) && archive.MarqueeActive() &&
+          selected() == std::vector<std::wstring>{L"bravo.txt", L"charlie.txt", L"delta.txt"}, "list marquee replaces the entire selection");
+    draw();
+    const auto save = [&](const wchar_t* mode) {
+        const auto path = std::filesystem::path(L"build/preview-integrity-ui") / (std::wstring(mode) + L"-" + tag + L".png");
+        Check(SavePng(dc, bitmap, path), "save selection screenshot");
+    };
+    save(L"folder-list-marquee");
+    archive.CancelPress();
+    Check(selected() == std::vector<std::wstring>{L"alpha.txt", L"bravo.txt", L"charlie.txt"}, "cancel restores the prior group");
+    Check(archive.Click(gutter, bravo.y, true, false, true) && move_box(delta) &&
+          archive.Release(delta.x, delta.y) && selected() == std::vector<std::wstring>{L"alpha.txt", L"delta.txt"},
+          "Ctrl marquee toggles against the original group");
+    Check(archive.SetPayload(L"PULSEARC\t1\tDIR\t-\t0\n0\t-\t8\t-\t-\t00.txt\n" + files, L"Sample folder", 18) &&
+          selected() == std::vector<std::wstring>{L"alpha.txt", L"delta.txt"}, "full count preserves selection by path despite changed indices");
+    Check(archive.SetSort(ArchivePreview::SortKey::Name, true) &&
+          selected() == std::vector<std::wstring>{L"delta.txt", L"alpha.txt"}, "sort preserves the group by item identity");
+
+    Check(archive.SetPayload(L"PULSEARC\t1\tzip\t-\t0\n" + files, L"Archive.zip", 12), "parse archive fixture");
+    archive.SetSort(ArchivePreview::SortKey::Name, false);
+    archive.SetGridMode(true);
+    draw();
+    const auto tile_a = point_for(L"alpha.txt", true), tile_b = point_for(L"bravo.txt", true);
+    const D2D1_POINT_2F box_end{tile_b.x, tile_b.y + 60.0f * scale};
+    Check(tile_a.x < tile_b.x && tile_a.y == tile_b.y &&
+          archive.Click(tile_a.x, tile_a.y, false, true, true) && move_box(box_end) &&
+          selected() == std::vector<std::wstring>{L"alpha.txt", L"bravo.txt"}, "thumbnail marquee intersects both tiles on its row");
+    draw();
+    save(L"archive-grid-marquee");
+    Check(archive.Release(box_end.x, box_end.y) && !archive.MarqueeActive() &&
+          archive.Click(tile_a.x, tile_a.y, false, false, true) && archive.DragOutPending() && archive.SelectionCount() == 2,
+          "press on a selected archive tile arms drag-out with the full group");
+    archive.CancelPress();
+    archive.SetGridMode(false);
+
+    std::wstring long_listing = L"PULSEARC\t1\tDIR\t-\t0\n";
+    for (int i = 100; i < 160; ++i)
+        long_listing += L"0\t-\t1\t-\t-\tfile" + std::to_wstring(i) + L".txt\n";
+    Check(archive.SetPayload(long_listing, L"Scrollable folder", 60), "parse scrollable folder fixture");
+    draw();
+    const auto top = point_for(L"file100.txt");
+    const D2D1_POINT_2F outside{top.x, rect.bottom + 120.0f * scale};
+    Check(archive.Click(gutter, top.y, false, false, true) && move_box(outside), "marquee tracks a captured pointer beyond the viewport");
+    for (int i = 0; i < 80 && archive.ScrollMarquee(); ++i) {}
+    Check(archive.Release(outside.x, outside.y) && archive.SelectionCount() == 60,
+          "edge scrolling extends the selection while retaining offscreen rows");
+}
+
+void Run(pulse::ui::Compositor& compositor, bool dark, float scale, const wchar_t* language, bool selection_only) {
     using namespace pulse::ui;
     auto* dc=compositor.Dc();
     auto* factory=compositor.DwriteFactory();
@@ -78,6 +176,11 @@ void Run(pulse::ui::Compositor& compositor, bool dark, float scale, const wchar_
     if (!bitmap) return;
     dc->SetTarget(bitmap.Get()); dc->SetDpi(96,96);
     const std::wstring tag=std::wstring(language)+L"-"+(dark ? L"dark-" : L"light-")+std::to_wstring(static_cast<int>(scale*100));
+    if (selection_only) {
+        RunArchiveSelection(compositor, bitmap.Get(), rect, theme, bg, scale, tag);
+        dc->SetTarget(nullptr);
+        return;
+    }
     auto save=[&](const wchar_t* name) { Check(SavePng(dc,bitmap.Get(),std::filesystem::path(L"build/preview-integrity-ui")/(std::wstring(name)+L"-"+tag+L".png")),"save screenshot"); };
     ArchivePreview archive;
     Check(archive.SetPayload(L"PULSEARC\t1\tDIR\t-\t1\n0\td\t14\t-\t-\tfolder\n1\t-\t14\t-\t-\tnested.txt\n0\t-\t10\t-\t-\tsecond.txt\n",L"Sample folder",24),"parse folder fixture");
@@ -168,7 +271,7 @@ void Run(pulse::ui::Compositor& compositor, bool dark, float scale, const wchar_
     dc->SetTarget(nullptr);
 }
 }
-int wmain() {
+int wmain(int argc, wchar_t** argv) {
     CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     pulse::l10n::Initialize(GetModuleHandleW(nullptr),L"en-US");
     std::filesystem::create_directories(L"build/preview-integrity-ui");
@@ -182,7 +285,8 @@ int wmain() {
             pulse::l10n::SetLanguage(language);
             Check(!pulse::l10n::Get(pulse::l10n::StringId::ArcFiles).empty() &&
                   !pulse::l10n::Get(pulse::l10n::StringId::ArcFolders).empty(), "localized archive labels are loaded");
-            for(bool dark : {false,true}) for(float scale : {1.0f,1.5f}) Run(compositor,dark,scale,language);
+            const bool selection_only = argc == 2 && std::wstring_view(argv[1]) == L"--archive-selection";
+            for(bool dark : {false,true}) for(float scale : {1.0f,1.5f}) Run(compositor,dark,scale,language,selection_only);
         }
     }
     if(window) DestroyWindow(window);

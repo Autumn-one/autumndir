@@ -6,7 +6,7 @@
 
 为 Windows 打造的文件管理器：多窗格与可恢复工作区、索引与拼音搜索、丰富预览、照片墙、标签与别名、可预览的批量重命名，以及先给方案、由你确认的 Pulse 助手。
 
-[下载最新版](https://github.com/jimmgreen/pulse/releases/latest) · [1.0.59 更新说明](docs/releases/1.0.59.md) · [历史版本](https://github.com/jimmgreen/pulse/releases) · [反馈问题](https://github.com/jimmgreen/pulse/issues) · [English](README.en.md)
+[下载最新版](https://github.com/Autumn-one/autumndir/releases/latest) · [0.0.1 更新说明](docs/releases/0.0.1.md) · [历史版本](https://github.com/Autumn-one/autumndir/releases) · [反馈问题](https://github.com/Autumn-one/autumndir/issues) · [English](README.en.md)
 
 > 当前源码版本为 **1.0.59**，可下载版本以 Releases 为准。支持 Windows 10/11 x64，另提供 Windows 8.1 x64 兼容版。界面支持简体中文、繁體中文和 English。
 
@@ -146,7 +146,7 @@ Ctrl+Shift+F 打开高级搜索；Ctrl+Shift+K 打开命令面板，记不住某
 | Windows 版 | Windows 10 / Windows 11 x64 | `PulseSetup-版本.exe` |
 | Windows 8.1 兼容版 | Windows 8.1 x64 | `PulseSetup-版本-win81.exe` |
 
-从 [Releases](https://github.com/jimmgreen/pulse/releases/latest) 下载安装包，按向导完成安装；可启用 PulseIndex 服务以使用全盘索引搜索。从 1.0.58 起不再提供新的便携 ZIP。部分预览、全文搜索和外部 AI 连接能力使用按需增强包。
+从 [Releases](https://github.com/Autumn-one/autumndir/releases/latest) 下载安装包，按向导完成安装；可启用 PulseIndex 服务以使用全盘索引搜索。从 1.0.58 起不再提供新的便携 ZIP。部分预览、全文搜索和外部 AI 连接能力使用按需增强包。
 
 Pulse 可在后台检查更新，或在「关于与诊断」中手动检查。**更新并重启**会下载、校验安装包，等待进行中的任务完成，保存会话后安装并恢复窗口；必要的 Windows 管理员确认仍需手动完成。下载与等待可取消，不会替你强行中断文件操作。
 
@@ -162,6 +162,15 @@ cmake --build build --target pulse
 .\build\pulse.exe
 ```
 
+要从源码验收打开和保存对话框接管，分别在 x64 和 x86 开发终端构建 `pulse_dialog_dev_components`。x64 沿用上面的配置，在 `build` 中改用这个目标。x86 单独配置 `build-x86`，启用 Release 并传入 `-DPULSE_WITH_LUMATEXT=OFF`。随后用 Python 3 打包到一个新目录并启动其中的程序。
+
+```powershell
+python -B tools/pack_installer/stage_dialog_dev.py --build build --x86-build build-x86 --output build-dialog-ready
+.\build-dialog-ready\pulse.exe
+```
+
+这个目录包含独立校验过的 x64 和 x86 组件。
+
 日常开发只构建受影响目标、运行相关测试，不必每次执行完整发行构建或全部历史测试。打包与发行检查另需 PowerShell 7.2+ 和 Python 3：
 
 ```powershell
@@ -175,7 +184,7 @@ pwsh ./scripts/build_release_ci.ps1 -Channel win81 -BuildDir build-ci-win81
 
 ## 文档与反馈
 
-[更新说明](docs/releases/1.0.59.md) · [Windows 兼容性](docs/windows-compatibility.md) · [索引存储与迁移](docs/index-migration.md) · [AI 与 MCP](docs/ai-pack.md) · [原生扩展文档](docs/extensions-index.md) · [问题反馈](https://github.com/jimmgreen/pulse/issues)
+[更新说明](docs/releases/0.0.1.md) · [Windows 兼容性](docs/windows-compatibility.md) · [索引存储与迁移](docs/index-migration.md) · [AI 与 MCP](docs/ai-pack.md) · [原生扩展文档](docs/extensions-index.md) · [问题反馈](https://github.com/Autumn-one/autumndir/issues)
 
 反馈请附上 Pulse / Windows 版本、复现步骤及必要截图或诊断信息；分享前移除密钥和私人文件内容。
 

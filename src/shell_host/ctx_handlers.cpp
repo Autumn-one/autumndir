@@ -233,21 +233,12 @@ std::wstring FileDescription(const std::wstring& path) {
     return desc;
 }
 
-std::wstring HandlerName(HKEY handlers, const wchar_t* subkey, const CLSID& clsid) {
+std::wstring HandlerName(HKEY handlers, const wchar_t* subkey, const std::wstring& clsid,
+                         const std::wstring& server_path) {
     if (subkey && subkey[0] && subkey[0] != L'{') return subkey;
-    wchar_t server[MAX_PATH]{};
-    DWORD server_bytes = sizeof(server);
-    std::wstring inproc = L"CLSID\\";
-    inproc += ClsidText(clsid);
-    inproc += L"\\InprocServer32";
-    if (RegGetValueW(HKEY_CLASSES_ROOT, inproc.c_str(), nullptr,
-                     RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, nullptr, server,
-                     &server_bytes) == ERROR_SUCCESS && server[0]) {
-        wchar_t expanded[MAX_PATH]{};
-        if (ExpandEnvironmentStringsW(server, expanded, ARRAYSIZE(expanded))) {
-            auto desc = FileDescription(expanded);
-            if (!desc.empty()) return desc;
-        }
+    if (!server_path.empty()) {
+        auto desc = FileDescription(server_path);
+        if (!desc.empty()) return desc;
     }
     wchar_t named[256]{};
     DWORD named_bytes = sizeof(named);
@@ -255,7 +246,7 @@ std::wstring HandlerName(HKEY handlers, const wchar_t* subkey, const CLSID& clsi
         RegGetValueW(handlers, subkey, nullptr, RRF_RT_REG_SZ, nullptr, named,
                      &named_bytes) == ERROR_SUCCESS && named[0] && named[0] != L'{')
         return named;
-    return subkey && subkey[0] ? std::wstring(subkey) : ClsidText(clsid);
+    return subkey && subkey[0] ? std::wstring(subkey) : clsid;
 }
 
 void AddHandlersFromKey(HKEY root, const wchar_t* relative,
@@ -284,7 +275,8 @@ void AddHandlersFromKey(HKEY root, const wchar_t* relative,
         CtxHandlerDesc desc;
         desc.clsid = clsid;
         desc.clsid_text = text;
-        desc.name = HandlerName(key, name, clsid);
+        desc.server_path = ContextMenuInprocServer(text);
+        desc.name = HandlerName(key, name, text, desc.server_path);
         out.push_back(std::move(desc));
     }
     RegCloseKey(key);
@@ -305,6 +297,8 @@ void AddPackagedHandlers(bool background, const std::wstring& path,
         desc.clsid_text = verb.clsid_text;
         desc.name = verb.name;
         desc.explorer_command = true;
+        desc.packaged = true;
+        desc.server_path = verb.server_path;
         out.push_back(std::move(desc));
     }
 }
@@ -760,7 +754,7 @@ void EnsureDefaultMenuSlot(std::vector<CtxHandlerDesc>& out,
     CtxHandlerDesc desc;
     desc.clsid = kSendToHandler;
     desc.clsid_text = text;
-    desc.name = HandlerName(nullptr, nullptr, kSendToHandler);
+    desc.name = HandlerName(nullptr, nullptr, text, ContextMenuInprocServer(text));
     desc.default_menu_only = true;
     out.push_back(std::move(desc));
 }
@@ -964,6 +958,7 @@ HRESULT QueryOneHandler(const CtxHandlerDesc& handler, const CtxBind& bind,
     slot.name = handler.name;
     slot.default_menu_verbs = handler.default_menu_verbs;
     slot.default_menu_only = handler.default_menu_only;
+    slot.packaged = handler.packaged;
 
     HRESULT hr = E_FAIL;
     if (handler.explorer_command) {
@@ -1136,6 +1131,7 @@ void CollectHandlerItems(const CtxHandlerSlot& slot, bool background,
         if (item.text.empty()) return;
         item.clsid = slot.clsid;
         item.handler = slot.name;
+        item.packaged = slot.packaged;
         if (pending_separator && !out.empty()) {
             out.back().separator_after = true;
             pending_separator = false;
@@ -1223,6 +1219,7 @@ void CollectHandlerItems(const CtxHandlerSlot& slot, bool background,
             for (auto& k : kids) {
                 k.clsid = slot.clsid;
                 k.handler = slot.name;
+                k.packaged = slot.packaged;
                 out.push_back(std::move(k));
             }
             continue;

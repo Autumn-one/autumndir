@@ -27,6 +27,18 @@ std::string Hash(const std::string& bytes) {
     if(!ok)throw std::runtime_error("hash");
     std::string text;for(const auto value:result){text+="0123456789abcdef"[value>>4];text+="0123456789abcdef"[value&15];}return text;
 }
+std::string CloneBundleWithManifest(const fs::path& source, const pulse::json::Value& manifest) {
+    const auto raw = pulse::json::Serialize(manifest);
+    const auto digest = Hash(raw);
+    const auto destination = source.parent_path() / pulse::json::Wide(digest);
+    fs::copy(source, destination, fs::copy_options::recursive);
+    Write(destination / L"manifest.json", raw);
+    auto marker = pulse::json::Value::Object();
+    marker.set("manifest_sha256", digest);
+    marker.set("integrity_only", true);
+    Write(destination / L"VERIFIED.json", pulse::json::Serialize(marker));
+    return digest;
+}
 DWORD Resolve(const fs::path& app,unsigned machine,bundle::BundleLease& out) {
 #ifdef PULSE_BUNDLE_SINGLE_BASELINE
     // Original production resolver had only the primary pointer; the adapter
@@ -82,13 +94,25 @@ int wmain(int argc,wchar_t** argv) {
             if(!pulse::json::Parse(x86,pointer))throw std::runtime_error("x86 pointer");
             const auto previous=app/pulse::json::Wide(pointer.find("directory")->as_string());
             if(!pulse::json::Parse(Read(previous/L"manifest.json"),manifest))throw std::runtime_error("x86 manifest");
-            manifest.set("version","mismatched-valid-v1");const auto raw=pulse::json::Serialize(manifest),digest=Hash(raw);
-            const auto other=app/L"DialogBridge"/pulse::json::Wide(digest);
-            fs::copy(previous,other,fs::copy_options::recursive);
-            Write(other/L"manifest.json",raw);
-            auto marker=pulse::json::Value::Object();marker.set("manifest_sha256",digest);marker.set("integrity_only",true);
-            Write(other/L"VERIFIED.json",pulse::json::Serialize(marker));
-            {bundle::BundleLease valid;Check(!bundle::VerifyBundle(other.wstring(),digest,valid),"other-version x86 closure is independently valid");}
+            constexpr auto other_version = "mismatched-valid-v1";
+            manifest.set("version", other_version);
+            if (const auto* host = manifest.find("host_bundle")) {
+                // A thin companion must bind a full host of the same version.
+                auto binding = *host;
+                const auto host_root = previous.parent_path() / pulse::json::Wide(binding.find("manifest_sha256")->as_string());
+                pulse::json::Value host_manifest;
+                if (!pulse::json::Parse(Read(host_root / L"manifest.json"), host_manifest)) throw std::runtime_error("x64 host manifest");
+                host_manifest.set("version", other_version);
+                binding.set("manifest_sha256", CloneBundleWithManifest(host_root, host_manifest));
+                manifest.set("host_bundle", std::move(binding));
+            }
+            const auto digest = CloneBundleWithManifest(previous, manifest);
+            const auto other = previous.parent_path() / pulse::json::Wide(digest);
+            {
+                bundle::BundleLease valid;
+                const DWORD error = bundle::VerifyBundle(other.wstring(), digest, valid);
+                Check(error == ERROR_SUCCESS, "other-version x86 closure is independently valid", error);
+            }
             pointer.set("directory","DialogBridge/"+digest);pointer.set("manifest_sha256",digest);
             Write(app/L"dialog-x86-current.json",pulse::json::Serialize(pointer));
             expect(IMAGE_FILE_MACHINE_I386,false,"mixed primary and companion versions reject",ERROR_REVISION_MISMATCH);

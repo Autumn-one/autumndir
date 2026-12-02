@@ -99,19 +99,22 @@ void WinEHotkey::Prepare() noexcept {
     } catch (...) {}
 }
 void WinEHotkey::FinishChord() noexcept {
-    if (!chord_pending_) return;
-    chord_pending_ = false;
-    if (pending_accepted_ && prepared_delivery_) {
-        try { deliveries_.push_back({request_.id, prepared_delivery_}); }
-        catch (...) { WatchDelivery(request_.id, prepared_delivery_); }
+    if (chord_pending_ && prepared_delivery_) {
+        const auto delivery = std::move(prepared_delivery_);
+        try { deliveries_.push_back({request_.id, delivery}); }
+        catch (...) { WatchDelivery(request_.id, delivery); }
     }
-    Prepare();
+    chord_pending_ = false;
+    if (!prepared_) Prepare();
 }
 void WinEHotkey::RefreshHook(HWND foreground, unsigned reason) noexcept {
-    if (stopping_ || !foreground || foreground == last_foreground_) return;
+    if (stopping_) return;
     const auto now = GetTickCount64();
-    // Coalesce bursts, but retain a timer retry if foreground events are unavailable.
-    if (refresh_tick_ && now - refresh_tick_ < 100) return;
+    const auto elapsed = now - refresh_tick_;
+    const bool foreground_changed = foreground && foreground != last_foreground_;
+    // Windows can remove a timed-out low-level hook without notifying its owner.
+    const DWORD retry_ms = hook_ ? 5000 : 1000;
+    if (elapsed < 100 || (!foreground_changed && (reason != 2 || elapsed < retry_ms))) return;
     refresh_tick_ = now;
     HHOOK replacement = SetWindowsHookExW(WH_KEYBOARD_LL, Keyboard, GetModuleHandleW(nullptr), 0);
     const DWORD error = replacement ? ERROR_SUCCESS : GetLastError();
@@ -148,45 +151,44 @@ DWORD WINAPI WinEHotkey::Thread(void* value) {
     self.input_.chord.down = Down('E');
     self.input_.modifiers = AsyncModifiers();
     self.Prepare();
+    self.refresh_tick_ = GetTickCount64();
     self.hook_ = SetWindowsHookExW(WH_KEYBOARD_LL, Keyboard, GetModuleHandleW(nullptr), 0);
     self.active_ = self.hook_ != nullptr;
     diagnostics::runtime::Event("win_e_hook", {{"enabled", self.active_.load()},
         {"error", self.hook_ ? ERROR_SUCCESS : GetLastError()}});
-    if (self.hook_) {
-        self.hook_generation_ = 1;
-        self.last_foreground_ = GetForegroundWindow();
-        self.foreground_hook_ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
-            nullptr, Foreground, 0, 0, WINEVENT_OUTOFCONTEXT);
-        diagnostics::runtime::Event("win_e_foreground_watch", {{"enabled", self.foreground_hook_ != nullptr},
-            {"error", self.foreground_hook_ ? ERROR_SUCCESS : GetLastError()}});
-        const auto timer = SetTimer(nullptr, 0, 250, nullptr);
-        while (!self.stopping_ && GetMessageW(&message, nullptr, 0, 0) > 0) {
-            if (!message.hwnd && message.message == kChordResult) {
-                self.FinishChord();
-            } else if (!message.hwnd && message.message == WM_TIMER) {
-                self.FinishChord();
-                self.RefreshHook(GetForegroundWindow(), 2);
-                std::erase_if(self.deliveries_, [](const Delivery& delivery) {
-                    const auto state = delivery.state->load();
-                    if (state == SingleInstanceCoordinator::OpenDeliveryState::Pending ||
-                        state == SingleInstanceCoordinator::OpenDeliveryState::Queued) return false;
-                    uint64_t id_high = 0, id_low = 0;
-                    std::memcpy(&id_high, delivery.id.data(), sizeof(id_high));
-                    std::memcpy(&id_low, delivery.id.data() + sizeof(id_high), sizeof(id_low));
-                    if (state == SingleInstanceCoordinator::OpenDeliveryState::Cancelled)
-                        WatchDelivery(delivery.id, delivery.state);
-                    else diagnostics::runtime::Event("win_e_delivery", {{"state", static_cast<uint64_t>(state)},
-                        {"id_high", id_high}, {"id_low", id_low}, {"native_fallback", 0}, {"error", 0}});
-                    return true;
-                });
-            } else {
-                TranslateMessage(&message); DispatchMessageW(&message);
-            }
+    if (self.hook_) self.hook_generation_ = 1;
+    self.last_foreground_ = GetForegroundWindow();
+    self.foreground_hook_ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
+        nullptr, Foreground, 0, 0, WINEVENT_OUTOFCONTEXT);
+    diagnostics::runtime::Event("win_e_foreground_watch", {{"enabled", self.foreground_hook_ != nullptr},
+        {"error", self.foreground_hook_ ? ERROR_SUCCESS : GetLastError()}});
+    const auto timer = SetTimer(nullptr, 0, 250, nullptr);
+    while (!self.stopping_ && GetMessageW(&message, nullptr, 0, 0) > 0) {
+        if (!message.hwnd && message.message == kChordResult) {
+            self.FinishChord();
+        } else if (!message.hwnd && message.message == WM_TIMER && message.wParam == timer) {
+            self.FinishChord();
+            self.RefreshHook(GetForegroundWindow(), 2);
+            std::erase_if(self.deliveries_, [](const Delivery& delivery) {
+                const auto state = delivery.state->load();
+                if (state == SingleInstanceCoordinator::OpenDeliveryState::Pending ||
+                    state == SingleInstanceCoordinator::OpenDeliveryState::Queued) return false;
+                uint64_t id_high = 0, id_low = 0;
+                std::memcpy(&id_high, delivery.id.data(), sizeof(id_high));
+                std::memcpy(&id_low, delivery.id.data() + sizeof(id_high), sizeof(id_low));
+                if (state == SingleInstanceCoordinator::OpenDeliveryState::Cancelled)
+                    WatchDelivery(delivery.id, delivery.state);
+                else diagnostics::runtime::Event("win_e_delivery", {{"state", static_cast<uint64_t>(state)},
+                    {"id_high", id_high}, {"id_low", id_low}, {"native_fallback", 0}, {"error", 0}});
+                return true;
+            });
+        } else {
+            TranslateMessage(&message); DispatchMessageW(&message);
         }
-        if (self.foreground_hook_) { UnhookWinEvent(self.foreground_hook_); self.foreground_hook_ = nullptr; }
-        if (timer) KillTimer(nullptr, timer);
-        UnhookWindowsHookEx(self.hook_); self.hook_ = nullptr;
     }
+    if (self.foreground_hook_) { UnhookWinEvent(self.foreground_hook_); self.foreground_hook_ = nullptr; }
+    if (timer) KillTimer(nullptr, timer);
+    if (self.hook_) { UnhookWindowsHookEx(self.hook_); self.hook_ = nullptr; }
     // Turning the switch off removes the hook immediately, but an accepted
     // request still owns its delivery result. The monitor owns no AppCore data.
     for (const auto& delivery : self.deliveries_) {
@@ -257,12 +259,9 @@ LRESULT CALLBACK WinEHotkey::Keyboard(int code, WPARAM message, LPARAM data) {
         }
         const bool accepted = self->prepared_ && self->coordinator_.TrySubmitKeyboardOpen(
             self->request_, record.tick, self->host_, self->wake_);
-        self->prepared_ = false;
         chord.accepted = accepted;
-        // A second physical press can arrive before our posted completion. It
-        // may fall back, but must not overwrite the first accepted delivery.
-        if (!self->chord_pending_) {
-            self->pending_accepted_ = accepted;
+        if (accepted) {
+            self->prepared_ = false;
             self->chord_pending_ = true;
         }
         UINT masked = 0;
@@ -274,7 +273,8 @@ LRESULT CALLBACK WinEHotkey::Keyboard(int code, WPARAM message, LPARAM data) {
             masked = SendInput(2, mask, sizeof(INPUT));
         }
         submission.result = accepted; submission.phase = masked;
-        if (!PostThreadMessageW(self->thread_id_.load(), kChordResult, 0, 0)) submission.error = GetLastError();
+        if (!self->prepared_ && !PostThreadMessageW(self->thread_id_.load(), kChordResult, 0, 0))
+            submission.error = GetLastError();
         self->trace_->Push(submission);
     }
     record.result = chord.accepted;

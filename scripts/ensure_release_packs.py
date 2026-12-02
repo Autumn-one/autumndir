@@ -8,6 +8,9 @@ import subprocess
 import tempfile
 
 
+REPOSITORY = (Path(__file__).resolve().parents[1] / 'cmake/release-repository.txt').read_text(encoding='utf-8').strip()
+
+
 def catalog(path, repository, tag):
     text = path.read_text(encoding='utf-8-sig')
     arrays = dict(re.findall(r'inline constexpr PackFile (\w+)\[\] = \{(.*?)\n\};', text, re.S))
@@ -124,7 +127,7 @@ def ensure(packs, repository, tag, source_tag=None, asset_directory=None, gh=Non
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--repository', default='jimmgreen/pulse')
+    parser.add_argument('--repository', default=REPOSITORY)
     parser.add_argument('--tag')
     parser.add_argument('--source-tag')
     parser.add_argument('--asset-directory', type=Path)

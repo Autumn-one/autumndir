@@ -111,6 +111,7 @@ bool SameLayoutRows(const std::vector<ops::ShellMenuItem>& a,
         if ((a[i].id == 0) != (b[i].id == 0) || a[i].enabled != b[i].enabled ||
             a[i].separator_after != b[i].separator_after ||
             a[i].has_children != b[i].has_children || a[i].child != b[i].child || a[i].depth != b[i].depth ||
+            a[i].packaged != b[i].packaged ||
             a[i].mnemonic != b[i].mnemonic || a[i].verb != b[i].verb ||
             a[i].text != b[i].text || a[i].clsid != b[i].clsid || a[i].handler != b[i].handler)
             return false;
@@ -129,7 +130,32 @@ ShellMenuEntry ComEntry(const ops::ShellMenuItem& item, int command = 0) {
     entry.clsid = item.clsid;
     entry.handler = item.handler;
     entry.icon = item.icon;
+    entry.packaged = item.packaged;
     return entry;
+}
+
+bool IsGenericShellTitle(std::wstring_view text) {
+    static const auto localized_actions = [] {
+        using enum l10n::StringId;
+        std::unordered_set<std::wstring> labels;
+        for (auto id : {Open, Cut, Copy, Paste, Delete, PermanentDelete, Rename, Properties,
+                        TrayIntentMove, Undo, Refresh, Remove, Settings}) {
+            for (auto language : {l10n::Language::ZhCN, l10n::Language::ZhTW, l10n::Language::EnUS}) {
+                auto label = ipc::NormalizeCatalogText(l10n::GetForLanguage(id, language));
+                if (!label.empty()) labels.insert(std::move(label));
+            }
+        }
+        return labels;
+    }();
+    const auto label = ipc::NormalizeCatalogText(text);
+    return ipc::IsBuiltinContextVerb(label, true) || localized_actions.contains(label);
+}
+
+std::wstring ShellEntryTitle(const ShellMenuEntry& entry) {
+    if (entry.packaged && entry.children.empty() && !entry.handler.empty() &&
+        IsGenericShellTitle(entry.text) && !ipc::MenuTextContainsI(entry.text, entry.handler))
+        return entry.handler + L" · " + entry.text;
+    return entry.text;
 }
 
 ui::FluentMenuItem ShellDisplayEntry(const ShellMenuEntry& entry) {
@@ -139,6 +165,7 @@ ui::FluentMenuItem ShellDisplayEntry(const ShellMenuEntry& entry) {
     row.mnemonic = entry.mnemonic;
     row.enabled = entry.enabled;
     row.icon = entry.icon;
+    row.shell_clsid = entry.clsid;
     for (const auto& child : entry.children) {
         if (child.text.empty() || (child.command == 0 && child.children.empty())) continue;
         auto converted = ShellDisplayEntry(child);
@@ -153,23 +180,24 @@ void AppendShellSection(std::vector<ui::FluentMenuItem>& items,
                         const std::vector<ShellMenuEntry>& entries) {
     context_diagnostics::Batch diagnostic(L"append-shell");
     if (entries.empty()) return;
-    auto lower = [](std::wstring s) {
-        for (auto& c : s) c = static_cast<wchar_t>(std::towlower(c));
-        return s;
-    };
-    std::unordered_set<std::wstring> seen;
+    std::unordered_set<std::wstring> seen_labels;
+    std::unordered_set<int> seen_commands;
     for (const auto& it : items)
-        if (!it.text.empty()) seen.insert(lower(it.text));
+        if (!it.text.empty()) seen_labels.insert(ipc::ToLowerVerb(it.text));
 
     size_t added = 0;
     for (const auto& e : entries) {
         const bool header = !e.children.empty();
         if (e.text.empty() || (e.command == 0 && !header)) { diagnostic.Row(L"drop-invalid", e.text); continue; }
-        const std::wstring key = lower(e.text);
-        if (!seen.insert(key).second) { diagnostic.Row(L"drop-duplicate-label", e.text); continue; }
-        if (added == 0 && !items.empty()) items.back().separator_after = true;
+        // Registered handlers can expose different commands under the same label.
+        const bool duplicate = e.clsid.empty()
+            ? !seen_labels.insert(ipc::ToLowerVerb(e.text)).second
+            : !header && !seen_commands.insert(e.command).second;
+        if (duplicate) { diagnostic.Row(L"drop-duplicate", e.text); continue; }
         ui::FluentMenuItem row = ShellDisplayEntry(e);
         if (header && row.children.empty()) continue;
+        row.text = ShellEntryTitle(e);
+        if (added == 0 && !items.empty()) items.back().separator_after = true;
         items.push_back(std::move(row));
         ++added;
     }
@@ -195,7 +223,10 @@ std::vector<ui::FluentMenuItem> ReconcileCtxDisplay(
         size_t match = fresh.size();
         if (!key.empty()) {
             for (size_t j = 0; j < fresh.size(); ++j) {
-                if (!used[j] && fresh_keys[j] == key) { match = j; break; }
+                if (!used[j] && fresh_keys[j] == key && fresh[j].shell_clsid == shown[i].shell_clsid) {
+                    match = j;
+                    break;
+                }
             }
         }
         if (match < fresh.size()) {
@@ -295,7 +326,8 @@ void RecordMenuNodes(std::vector<SeenMenuItem>& catalog, const std::vector<Shell
     for (const auto& row : rows) {
         SeenMenuItem item;
         item.default_order = position++;
-        item.key = row.node_key; item.text = row.text; item.flyout = !row.children.empty();
+        item.key = row.node_key; item.text = depth == 0 ? ShellEntryTitle(row) : row.text;
+        item.flyout = !row.children.empty();
         item.from_com = row.from_com; item.category = ipc::ClassifyExplorerItem(row.verb, row.text, item.flyout);
         item.parent_key = parent; item.source = row.source_identity; item.depth = depth;
         item.configurable = row.node_configurable;
@@ -1187,7 +1219,7 @@ std::vector<ShellMenuEntry> ContextMenuController::ComposeEntries(
         if (!entry.clsid.empty()) {
             if (!recorded_handlers.insert(ipc::ToLowerVerb(entry.clsid)).second)
                 continue;
-            const std::wstring name = !entry.text.empty() ? entry.text : entry.handler;
+            const std::wstring name = !entry.text.empty() ? ShellEntryTitle(entry) : entry.handler;
             const auto category = ipc::ClassifyExplorerItem(entry.verb, entry.text, flyout);
             if (prefs.RecordSeen(ipc::HandlerCatalogKey(entry.clsid), name, flyout,
                                  category, entry.from_com))

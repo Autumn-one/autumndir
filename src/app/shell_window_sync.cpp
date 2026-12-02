@@ -6,6 +6,7 @@
 #include "direct_reveal_bootstrap.h"
 #include "../common/runtime_log.h"
 #include "explorer_takeover_probe.h"
+#include "startup_location.h"
 
 #include "app_input.h"
 #include "app_navigation.h"
@@ -269,22 +270,23 @@ ExternalOpenResult HandleExplorerTakeover(AppState& mru, const app::ExplorerOpen
     // Keep the transaction outside the navigation lease, which loading can reset.
     auto transaction = std::make_unique<app::ExplorerOpenTransaction>();
     transaction->handoff = request.handoff;
-    transaction->path = request.folder;
+    const auto folder = app::IsExplorerHomeLocation(request.folder) ? app::DefaultLocation(target->appPrefs) : request.folder;
+    transaction->path = folder;
     transaction->previous_layout = target->window_tabs.Active();
     AppState& s = *target;
     const size_t previous_index = s.window_tabs.active;
     ExplorerTakeoverProbeDelivery(mru, request.handoff, "open-before");
-    auto& layout = s.window_tabs.NewTabAtLocation(s.window_tabs.items.size(), request.folder);
+    auto& layout = s.window_tabs.NewTabAtLocation(s.window_tabs.items.size(), folder);
     layout.explorer_transaction = std::move(transaction);
     s.window_tabs.active = previous_index;
     app::Tab* tab = layout.ActiveFolder();
     if (!tab) return {};
     // Start the model's navigation directly: OpenTabAt would bind the new
     // layout, update visible UI and even remove an existing settings page.
-    StartLoadingPath(s, *tab, request.folder);
+    StartLoadingPath(s, *tab, folder);
     layout.explorer_transaction->path = tab->current_path;
     ExplorerTakeoverProbeDelivery(mru, request.handoff, "open-after");
-    if (!tab || !SameFolder(tab->current_path, request.folder)) {
+    if (!tab || !SameFolder(tab->current_path, folder)) {
         return {};
     }
     // StartLoadingPath queues a real enumeration even when a cache exists.

@@ -69,6 +69,21 @@ int main() {
     probe.stable_age_ms = stability.Observe(120, true, L"C:\\fixture", {});
     ok &= Check(DecideExplorerTakeover(probe) == ExplorerTakeoverStep::Take,
                 "stable observation permits submission at unchanged deadline");
+    ok &= Check(IsExplorerHomeLocation(L"::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}") &&
+                IsExplorerHomeLocation(L"::{679F85CB-0220-4080-B29B-5540CC05AAB6}") &&
+                !IsExplorerHomeLocation(L"C:\\Home") &&
+                !IsExplorerHomeLocation(L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
+                "only the Home and Quick access parsing names match Home");
+    probe.home_view = true;
+    probe.age_ms = probe.stable_age_ms = kExplorerHomeGraceMs - 1;
+    ok &= Check(DecideExplorerTakeover(probe) == ExplorerTakeoverStep::Wait,
+                "transient Home cannot consume a pending directory navigation");
+    probe.age_ms = probe.stable_age_ms = kExplorerHomeGraceMs;
+    ok &= Check(DecideExplorerTakeover(probe) == ExplorerTakeoverStep::Take,
+                "stable Home with no selection can be transferred");
+    probe.supported = false;
+    ok &= Check(DecideExplorerTakeover(probe) == ExplorerTakeoverStep::Leave,
+                "Home with an unsupported selection stays in Explorer");
     SourceCloseProbe close{true, false, false, true, 1000};
     ok &= Check(DecideSourceClose(close) == SourceCloseStep::Abort,
                 "multiple source tabs still prevent close");

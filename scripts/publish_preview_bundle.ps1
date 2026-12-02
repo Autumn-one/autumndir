@@ -6,7 +6,7 @@ param(
     [switch]$ValidateOnly
 )
 $ErrorActionPreference = 'Stop'
-$repository = 'jimmgreen/pulse'
+$repository = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '../cmake/release-repository.txt') -Raw).Trim()
 $directory = (Resolve-Path -LiteralPath $AssetDirectory).Path
 $installerPath = (Resolve-Path -LiteralPath $Installer).Path
 $notesPath = (Resolve-Path -LiteralPath $Notes).Path

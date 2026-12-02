@@ -67,7 +67,7 @@ void Probe(int row, std::wstring url, HWND notify) {
 } // namespace
 
 void StartSourceProbe(HWND notify) {
-    if (g_running.load() > 0) return;
+    if (!UpdateChecker::Enabled() || g_running.load() > 0) return;
     const std::wstring manifest = PULSE_UPDATE_MANIFEST_URL;
     {
         std::lock_guard<std::mutex> lock(g_proxy_lock);

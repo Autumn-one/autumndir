@@ -8,6 +8,9 @@ from unittest.mock import patch
 from ensure_release_packs import catalog, ensure, main, verify_independent
 
 
+REPOSITORY = 'Autumn-one/autumndir'
+
+
 class ReleaseGate(unittest.TestCase):
     def setUp(self):
         self.packs = []
@@ -128,8 +131,8 @@ class ReleaseGate(unittest.TestCase):
                 patch('ensure_release_packs.verify_independent') as verify, \
                 patch('ensure_release_packs.ensure') as stage, patch('builtins.print'):
             main()
-        self.assertEqual(read_catalog.call_args.args[1:], ('jimmgreen/pulse', 'v1'))
-        stage.assert_called_once_with(self.packs, 'jimmgreen/pulse', 'v1', 'source', None)
+        self.assertEqual(read_catalog.call_args.args[1:], (REPOSITORY, 'v1'))
+        stage.assert_called_once_with(self.packs, REPOSITORY, 'v1', 'source', None)
         verify.assert_not_called()
 
     def test_verify_independent_cli_rejects_staging_arguments(self):
@@ -152,12 +155,12 @@ class ReleaseGate(unittest.TestCase):
         header = root / 'src/app/pack_catalog_generated.h'
         # Independent pack versions survive a main application version bump.
         tag = 'v' + (root / 'version.txt').read_text(encoding='utf-8').strip()
-        packs = catalog(header, 'jimmgreen/pulse', tag)
+        packs = catalog(header, REPOSITORY, tag)
         self.assertEqual({p['id'] for p in packs}, {'ffmpeg', 'images', 'raw'})
         self.assertEqual(sum(len(p['files']) for p in packs), 16)
         for pack in packs:
             self.assertEqual(pack['release_tag'], 'pack-' + pack['id'] + '-' + pack['version'])
-        self.assertEqual(catalog(header, 'jimmgreen/pulse', 'v99.0.0'), packs)
+        self.assertEqual(catalog(header, REPOSITORY, 'v99.0.0'), packs)
         media = next(p for p in packs if p['id'] == 'ffmpeg')
         self.assertEqual(media['release_tag'], 'pack-ffmpeg-' + media['version'])
         self.assertEqual(media['files'][0]['download_name'], media['files'][0]['name'] + '.lzms')
@@ -173,12 +176,12 @@ class ReleaseGate(unittest.TestCase):
                 changed = Path(directory) / 'catalog.h'
                 changed.write_text(original.replace(release_tag, replacement), encoding='utf-8')
                 with self.assertRaises(ValueError):
-                    catalog(changed, 'jimmgreen/pulse', tag)
+                    catalog(changed, REPOSITORY, tag)
 
     def test_target_bound_catalog_rejects_wrong_target(self):
         root = Path(__file__).resolve().parents[1]
         original = (root / 'src/app/pack_catalog_generated.h').read_text(encoding='utf-8')
-        repository = 'jimmgreen/pulse'
+        repository = REPOSITORY
         tag = 'v-target-bound-fixture'
         prefix = 'https://github.com/' + repository + '/releases/download/'
         raw = next(pack for pack in catalog(root / 'src/app/pack_catalog_generated.h', repository, tag)

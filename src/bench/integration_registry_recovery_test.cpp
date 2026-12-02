@@ -109,10 +109,17 @@ DWORD Child(const std::wstring& hive, const std::wstring& nonce, const std::wstr
         nonce + L" " + action + L" " + std::to_wstring(crash);
     STARTUPINFOW startup{sizeof(startup)}; PROCESS_INFORMATION process{};
     if (!CreateProcessW(executable, arguments.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-                        nullptr, nullptr, &startup, &process)) return 999;
+                        nullptr, nullptr, &startup, &process)) {
+        std::wcerr << L"[CHILD] " << action << L" boundary " << crash << L" failed to start: " << GetLastError() << L'\n';
+        return 999;
+    }
     CloseHandle(process.hThread);
     const DWORD wait = WaitForSingleObject(process.hProcess, 30000);
-    if (wait != WAIT_OBJECT_0) { TerminateProcess(process.hProcess, 998); WaitForSingleObject(process.hProcess, 5000); }
+    if (wait != WAIT_OBJECT_0) {
+        std::wcerr << L"[CHILD] " << action << L" boundary " << crash << L" wait result " << wait << L'\n';
+        TerminateProcess(process.hProcess, 998);
+        WaitForSingleObject(process.hProcess, 5000);
+    }
     DWORD code = 999; GetExitCodeProcess(process.hProcess, &code); CloseHandle(process.hProcess);
     return code;
 }
@@ -252,6 +259,20 @@ int wmain(int argc, wchar_t** argv) {
     Check(ApplyShellIntegration(ShellIntegrationKind::Directory, old_exe, true) &&
           Child(hive, nonce, L"upgrade", 2) == 77 && Child(hive, nonce, L"disable-old", 0) == 0 &&
           Original() == typed_original, "journal restoration preserves expandable type empty bytes and absent values");
+    SeedUpgrade();
+    Snapshot old_snapshot;
+    const bool decoded = Decode(At(backup, L"Snapshot"), kFolderBindingCount, old_snapshot);
+    old_snapshot.before.resize(kOldFolderBindingCount);
+    old_snapshot.written.resize(kOldFolderBindingCount);
+    const auto marker_key = shell + L"\\open";
+    const auto existing_marker = String(L"System.ItemName:=\"fixture\"");
+    Check(decoded && Write(backup, L"Snapshot", Encode(old_snapshot)) &&
+          Write(marker_key, L"AppliesTo", existing_marker) &&
+          ApplyShellIntegration(ShellIntegrationKind::Directory, old_exe, true) &&
+          !At(marker_key, L"AppliesTo").exists &&
+          ApplyShellIntegration(ShellIntegrationKind::Directory, old_exe, false) &&
+          Original() == original && At(marker_key, L"AppliesTo") == existing_marker,
+          "a legacy snapshot can record and restore a still-present marker on reapply");
     fault::Reset();
     const bool detached = RegOverridePredefKey(HKEY_CURRENT_USER, nullptr) == ERROR_SUCCESS;
     RegCloseKey(root);

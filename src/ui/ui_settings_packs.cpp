@@ -48,10 +48,11 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
         state.hovered = enabled && hovered(action);
         painter_.DrawButton({r, label, {}, kind, state});
     };
-    auto toggle = [&](D2D1_RECT_F bounds, bool on, PackAction action) {
+    auto toggle = [&](D2D1_RECT_F bounds, bool on, PackAction action, bool enabled = true) {
         fluent::ControlState state{};
+        state.enabled = enabled;
         state.checked = on;
-        state.hovered = hovered(action);
+        state.hovered = enabled && hovered(action);
         painter_.DrawSwitch(bounds, L"", state);
     };
     auto row_switch = [&](D2D1_RECT_F row) {
@@ -591,9 +592,12 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
         painter_.DrawButton(control);
         divider_below(r);
     }
-    hover_row(lay.pack_auto_update_row, PackAction::AutoUpdate);
-    setting(lay.pack_auto_update_row, nullptr, pack_text::AutoUpdateTitle(), pack_text::AutoUpdateDesc(), StoreIcon::Refresh);
-    toggle(row_switch(lay.pack_auto_update_row), vm.settings_pack_auto_update, PackAction::AutoUpdate);
+    if (vm.settings_update_enabled) hover_row(lay.pack_auto_update_row, PackAction::AutoUpdate);
+    const auto* update_desc = vm.settings_update_enabled ? pack_text::AutoUpdateDesc() :
+        l10n::Get(l10n::StringId::UpdateDisabled).c_str();
+    setting(lay.pack_auto_update_row, nullptr, pack_text::AutoUpdateTitle(), update_desc, StoreIcon::Refresh);
+    toggle(row_switch(lay.pack_auto_update_row), vm.settings_pack_auto_update, PackAction::AutoUpdate,
+           vm.settings_update_enabled);
     divider_below(lay.pack_auto_update_row);
     hover_row(lay.pack_remove_row, PackAction::RemoveOnUninstall);
     setting(lay.pack_remove_row, nullptr, pack_text::RemoveTitle(), pack_text::RemoveDesc(), StoreIcon::Trash);
@@ -610,7 +614,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
         painter_.DrawWrappedCaption(pack_text::SpeedTestDesc(), D2D1::Point2F(c.left + 54*s, c.top + 35*s),
                                     right - c.left - 54*s, theme.text_secondary);
         button(lay.pack_speed_button, pack_text::SpeedTestButton(vm), PackAction::SpeedTest,
-               fluent::ButtonKind::Standard, !pack_text::SpeedTestRunning(vm));
+               fluent::ButtonKind::Standard, vm.settings_pack_speed_test_enabled && !pack_text::SpeedTestRunning(vm));
         const auto& list = lay.pack_speed_list;
         painter_.StrokeRoundedRect(D2D1::RectF(list.left + 0.5f, list.top + 0.5f, list.right - 0.5f, list.bottom - 0.5f),
                                    6*s, theme.stroke_card, 1.0f);

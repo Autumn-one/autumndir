@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.25)
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/version.txt" PULSE_VERSION LIMIT_COUNT 1)
 project(Pulse VERSION ${PULSE_VERSION} LANGUAGES C CXX)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    version.txt cmake/release-repository.txt cmake/update-public-key.txt)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -143,21 +145,29 @@ else()
     file(WRITE "${PULSE_BUILD_ID_FILE}" "${PULSE_BUILD_ID}\n")
 endif()
 
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/release-repository.txt" PULSE_RELEASE_REPOSITORY LIMIT_COUNT 1)
+set(PULSE_RELEASE_REPOSITORY_URL "https://github.com/${PULSE_RELEASE_REPOSITORY}")
+
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/generated")
 configure_file(cmake/pulse_version.h.in generated/pulse_version.h @ONLY)
 
-set(PULSE_DEFAULT_UPDATE_MANIFEST "https://github.com/jimmgreen/pulse/releases/latest/download/update-manifest.json")
+option(PULSE_ENABLE_UPDATES "Enable in-app Pulse updates" ON)
+set(PULSE_UPDATE_MANIFEST_NAME "update-manifest.json")
 if(PULSE_WIN81_CANDIDATE)
-    set(PULSE_DEFAULT_UPDATE_MANIFEST "https://github.com/jimmgreen/pulse/releases/latest/download/update-manifest-win81.json")
+    set(PULSE_UPDATE_MANIFEST_NAME "update-manifest-win81.json")
 endif()
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/update-public-key.txt" PULSE_DEFAULT_UPDATE_PUBLIC_KEY LIMIT_COUNT 1)
-set(PULSE_UPDATE_MANIFEST_URL "${PULSE_DEFAULT_UPDATE_MANIFEST}" CACHE STRING
-    "HTTPS URL for the signed update manifest (empty disables update checks)")
-set(PULSE_UPDATE_PUBLIC_KEY_HEX "${PULSE_DEFAULT_UPDATE_PUBLIC_KEY}" CACHE STRING
-    "ECDSA P-256 public key as an uncompressed SEC1 hex point")
+set(PULSE_UPDATE_MANIFEST_URL "" CACHE STRING
+    "Override the HTTPS URL for the signed update manifest")
+set(PULSE_UPDATE_PUBLIC_KEY_HEX "" CACHE STRING
+    "Override the ECDSA P-256 public key as an uncompressed SEC1 hex point")
 set(PULSE_UPDATE_ENABLED_VALUE 0)
-if(NOT PULSE_UPDATE_MANIFEST_URL STREQUAL "" OR
-   NOT PULSE_UPDATE_PUBLIC_KEY_HEX STREQUAL "")
+if(PULSE_ENABLE_UPDATES)
+    if(PULSE_UPDATE_MANIFEST_URL STREQUAL "")
+        set(PULSE_UPDATE_MANIFEST_URL "${PULSE_RELEASE_REPOSITORY_URL}/releases/latest/download/${PULSE_UPDATE_MANIFEST_NAME}")
+    endif()
+    if(PULSE_UPDATE_PUBLIC_KEY_HEX STREQUAL "")
+        file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/update-public-key.txt" PULSE_UPDATE_PUBLIC_KEY_HEX LIMIT_COUNT 1)
+    endif()
     if(NOT PULSE_UPDATE_MANIFEST_URL MATCHES "^https://[^\"]+$")
         message(FATAL_ERROR "PULSE_UPDATE_MANIFEST_URL must be an HTTPS URL")
     endif()
@@ -168,6 +178,10 @@ if(NOT PULSE_UPDATE_MANIFEST_URL STREQUAL "" OR
             "PULSE_UPDATE_PUBLIC_KEY_HEX must be a 65-byte uncompressed P-256 point")
     endif()
     set(PULSE_UPDATE_ENABLED_VALUE 1)
+else()
+    # Preserve the cache values so re-enabling uses the configured service.
+    set(PULSE_UPDATE_MANIFEST_URL "")
+    set(PULSE_UPDATE_PUBLIC_KEY_HEX "")
 endif()
 configure_file(cmake/pulse_update_config.h.in generated/pulse_update_config.h @ONLY)
 
@@ -339,6 +353,7 @@ add_executable(pulse_global_search_query_test
 add_executable(pulse_update_test
     src/bench/update_checker_test.cpp
     src/app/update_checker.cpp
+    src/app/download_source_probe.cpp
     src/app/update_transport.cpp)
 target_include_directories(pulse_update_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
 target_link_libraries(pulse_update_test PRIVATE bcrypt crypt32 winhttp user32)
@@ -1554,7 +1569,7 @@ set(PULSE_CONTENT_PACK_CATALOG "${CMAKE_BINARY_DIR}/generated/content_pack_catal
 add_custom_command(OUTPUT "${PULSE_CONTENT_PACK_CATALOG}"
     COMMAND pulse_pack_catalog --key content --symbol Content --version "${PULSE_VERSION}"
         --channel "${PULSE_CONTENT_PACK_CHANNEL}"
-        --base-url "https://github.com/jimmgreen/pulse/releases/download/v${PULSE_VERSION}/"
+        --base-url "${PULSE_RELEASE_REPOSITORY_URL}/releases/download/v${PULSE_VERSION}/"
         --out-dir "${PULSE_CONTENT_PACK_DIR}" --header "${PULSE_CONTENT_PACK_CATALOG}"
         "$<TARGET_FILE:pulse_content>" "$<TARGET_FILE:pulse_document>"
     DEPENDS pulse_pack_catalog pulse_content pulse_document
@@ -1583,7 +1598,7 @@ set(PULSE_AI_PACK_CATALOG "${CMAKE_BINARY_DIR}/generated/ai_pack_catalog.h")
 add_custom_command(OUTPUT "${PULSE_AI_PACK_CATALOG}"
     COMMAND pulse_pack_catalog --key ai --symbol Ai --version "${PULSE_VERSION}"
         --channel "${PULSE_CONTENT_PACK_CHANNEL}"
-        --base-url "https://github.com/jimmgreen/pulse/releases/download/v${PULSE_VERSION}/"
+        --base-url "${PULSE_RELEASE_REPOSITORY_URL}/releases/download/v${PULSE_VERSION}/"
         --out-dir "${PULSE_AI_PACK_DIR}" --header "${PULSE_AI_PACK_CATALOG}"
         "$<TARGET_FILE:pulse_ai>"
     DEPENDS pulse_pack_catalog pulse_ai "$<TARGET_FILE:pulse_ai>"
@@ -3662,14 +3677,27 @@ endforeach()
 # are copied next to the binaries by pulse_preview/pulse_document and pulse.
 # A target missing in this configuration (e.g. a channel without it) is skipped;
 # pack_setup.bat still fails on any missing payload file.
+set(pulse_app_package_targets
+    pulse pulse_ai pulse_content pulse_document pulse_index pulse_preview
+    pulse_elevated pulse_hotkey_broker pulse_shell pulse_start_pin pulse_integration)
+set(pulse_dialog_bundle_targets
+    pulse_dialog_launcher pulse_file_dialog_ui_proof_runtime
+    pulse_file_dialog_auto_entry_runtime pulse_dialog_auto pulse_dialog_auto_control
+    pulse_dialog_admin_auto)
+
+add_custom_target(pulse_dialog_dev_components)
+add_dependencies(pulse_dialog_dev_components ${pulse_dialog_bundle_targets})
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    # The x86 companion uses this x64 host and needs only the dialog binaries.
+    add_dependencies(pulse_dialog_dev_components ${pulse_app_package_targets}
+        pulse_launcher pulse_explorer_bridge pulse_picker_ui_proof)
+endif()
+
 add_custom_target(pulse_package)
 foreach(pulse_package_target IN ITEMS
-        pulse pulse_ai pulse_content pulse_document pulse_index pulse_preview
-        pulse_elevated pulse_hotkey_broker pulse_shell pulse_start_pin pulse_integration
-        pulse_dialog_launcher pulse_file_dialog_ui_proof_runtime pulse_picker_ui_proof
-        pulse_file_dialog_auto_entry_runtime pulse_dialog_auto pulse_dialog_auto_control
-        pulse_dialog_admin_auto pulse_dialog_stub pulse_dialog_core pulse_dialog_broker
-        pulse_dialog_inject32 pulse_dialog_overlay pulse_setup pulse_launcher)
+        ${pulse_app_package_targets} ${pulse_dialog_bundle_targets} pulse_picker_ui_proof
+        pulse_dialog_stub pulse_dialog_core pulse_dialog_broker pulse_dialog_inject32
+        pulse_dialog_overlay pulse_setup pulse_launcher)
     if(TARGET ${pulse_package_target})
         add_dependencies(pulse_package ${pulse_package_target})
     endif()

@@ -8,9 +8,9 @@
 namespace pulse::app {
 namespace {
 
-bool SamePath(const std::wstring& a, const std::wstring& b) {
+bool SamePath(std::wstring_view a, std::wstring_view b) {
     return a.size() == b.size() &&
-        CompareStringOrdinal(a.c_str(), static_cast<int>(a.size()), b.c_str(),
+        CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(),
                              static_cast<int>(b.size()), TRUE) == CSTR_EQUAL;
 }
 
@@ -23,6 +23,11 @@ const ShellWindowEntry* Find(const std::vector<ShellWindowEntry>& entries, uint6
 bool IsDriveLetter(wchar_t c) { return (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z'); }
 
 } // namespace
+
+bool IsExplorerHomeLocation(std::wstring_view parsing_name) noexcept {
+    return SamePath(parsing_name, L"::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}") || // Explorer Home
+           SamePath(parsing_name, L"::{679F85CB-0220-4080-B29B-5540CC05AAB6}");   // Quick access
+}
 
 bool IsShellWindowPath(const std::wstring& path) {
     if (path.empty()) return true;   // This PC
@@ -85,7 +90,8 @@ ExplorerTakeoverStep DecideExplorerTakeover(const ExplorerWindowProbe& probe) {
     if (!probe.view_ready) return ExplorerTakeoverStep::Wait;
     if (!probe.supported) return ExplorerTakeoverStep::Leave;
     if (!probe.selection_read) return ExplorerTakeoverStep::Wait;
-    const unsigned required = probe.selected ? kExplorerSelectionGraceMs : kExplorerLateSelectionMs;
+    const unsigned required = probe.home_view ? kExplorerHomeGraceMs :
+        probe.selected ? kExplorerSelectionGraceMs : kExplorerLateSelectionMs;
     return probe.stable_age_ms >= required ? ExplorerTakeoverStep::Take : ExplorerTakeoverStep::Wait;
 }
 

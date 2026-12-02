@@ -12,7 +12,7 @@ inline constexpr PackFile kMediaPackFiles[] = {
     {L"LICENSE-libass.txt", 755, L"f7e30699d02798351e7f839e3d3bfeb29ce65e44efa7735c225464c4fd7dfe9c", 640, L"ba5737f008dc8d91ac7fc0a883aa16c5cdd515a029a927b423adb9a3e1e1de66"},
     {L"SOURCE.txt", 663, L"f63cec7c5a1c87f519f04ebf5cbf73d999942ce2730646c4eb1b2f275fc0cc0a", 546, L"91b4b72984dd8407a89a0e0b601d7b6eee19307489c446e3a46941f314251645"},
 };
-inline constexpr PackRelease kMediaPackRelease{L"ffmpeg", L"1.0.5", L"https://github.com/jimmgreen/pulse/releases/download/pack-ffmpeg-1.0.5/",
+inline constexpr PackRelease kMediaPackRelease{L"ffmpeg", L"1.0.5", L"https://github.com/Autumn-one/autumndir/releases/download/pack-ffmpeg-1.0.5/",
     kMediaPackFiles, sizeof(kMediaPackFiles) / sizeof(kMediaPackFiles[0])};
 
 inline constexpr PackFile kImagePackFiles[] = {
@@ -21,12 +21,12 @@ inline constexpr PackFile kImagePackFiles[] = {
     {L"pulse-imgpack.exe", 3073024, L"e0609abeab1f6ed41680eca6c52ae280c338b0b62d1712a31f3c87aa54a256ff", 1093532, L"0a41846a8be59d1507b5b57a90993ed85b91928c47459d516329d9e2c278f31a", L"images-pulse-imgpack.exe.lzms"},
     {L"THIRD_PARTY_NOTICES.txt", 122210, L"53ffd248d30b57c63e98d300cf7ebc328c72318a47744c220cf6312473eeeba9", 34492, L"5e06512e8a5e52ea3dd7fe9ff1d46581a7db3ca75edf60292b00c2963e5bd136", L"images-THIRD_PARTY_NOTICES.txt.lzms"},
 };
-inline constexpr PackRelease kImagePackRelease{L"images", L"1.0.3", L"https://github.com/jimmgreen/pulse/releases/download/pack-images-1.0.3/", kImagePackFiles, std::size(kImagePackFiles)};
+inline constexpr PackRelease kImagePackRelease{L"images", L"1.0.3", L"https://github.com/Autumn-one/autumndir/releases/download/pack-images-1.0.3/", kImagePackFiles, std::size(kImagePackFiles)};
 
 inline constexpr PackFile kRawPackFiles[] = {
     {L"pulse-rawpack.exe", 173056, L"4eb07ac1684ee7318da5cf1b4c63b4c735c1dde4750306e28760ec8066e88c68", 79038, L"f13e567c9e0cfc99fa4aae87751c46d24fdd1dd080ee3c150efd73e05ee1c86d", L"raw-pulse-rawpack.exe.lzms"},
     {L"raw_r.dll", 2180096, L"d55bb88c6b43f5ed17a001f99b139253a2e2d4cfbff289a30ef1b493a3f79c98", 732750, L"a39c3be4c36199efff1e0b991f2e4d66a009d17080ff7483d2629e8f28cf3fc9", L"raw-raw_r.dll.lzms"},
     {L"THIRD-PARTY-NOTICES.txt", 53926, L"54bed68b3f940a25ffea55679f35973058f5f29c2c5ab77537754adfd0704f82", 17466, L"f056e02cafd33b95e943162fd67ace3931ba09f90e5e6680e1912f738c4bbb09", L"raw-THIRD-PARTY-NOTICES.txt.lzms"},
 };
-inline constexpr PackRelease kRawPackRelease{L"raw", L"1.0.2", L"https://github.com/jimmgreen/pulse/releases/download/pack-raw-1.0.2/", kRawPackFiles, std::size(kRawPackFiles)};
+inline constexpr PackRelease kRawPackRelease{L"raw", L"1.0.2", L"https://github.com/Autumn-one/autumndir/releases/download/pack-raw-1.0.2/", kRawPackFiles, std::size(kRawPackFiles)};
 

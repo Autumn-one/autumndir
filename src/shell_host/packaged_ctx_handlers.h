@@ -10,15 +10,19 @@
 #include <shobjidl.h>
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace pulse::shell {
+
+struct CtxItemOut;
 
 struct PackagedCtxVerb {
     CLSID clsid{};
     std::wstring clsid_text;               // lower-case {guid}
     std::wstring name;                     // package display name (settings, slow reports)
     std::wstring verb_id;
+    std::wstring server_path;
     std::vector<std::wstring> item_types;  // lower-case: "*", "directory", "directory\background", ".txt"
 };
 
@@ -35,11 +39,14 @@ bool PackagedVerbMatches(const PackagedCtxVerb& verb, const std::vector<std::wst
 std::vector<PackagedCtxVerb> ParsePackagedContextMenus(IStream* manifest, std::wstring* identity,
                                                        std::wstring* display_name);
 
-// True when at least half of a packaged verb's invokable row texts already
-// came from classic handlers: apps such as Bandizip register both a classic
-// handler and its Windows 11 twin, and Explorer only ever shows one of them.
-bool PackagedRowsDuplicate(const std::vector<std::wstring>& packaged_rows,
-                           const std::vector<std::wstring>& classic_rows);
+std::wstring ContextMenuInprocServer(const std::wstring& clsid);
+
+// A classic handler can replace the packaged verb only when its server and
+// all of the packaged verb's actionable rows match.
+bool PackagedRowsDuplicate(std::wstring_view packaged_server,
+                           const std::vector<CtxItemOut>& packaged_rows,
+                           std::wstring_view classic_server,
+                           const std::vector<CtxItemOut>& classic_rows);
 
 // Hosts an IExplorerCommand in the IContextMenu pipeline: QueryContextMenu
 // inserts its title (sub-commands become a submenu) and InvokeCommand calls

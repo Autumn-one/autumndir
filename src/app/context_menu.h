@@ -206,6 +206,7 @@ struct ShellMenuEntry {
     std::wstring source_identity; // Registry hive/path or inherited COM handler identity.
     std::wstring node_key; // Derived only from source/ancestry/verb or label, never command.
     bool node_configurable = true;
+    bool packaged = false;
 };
 
 // Explorer's access keys for the built-in rows that mirror its own verbs
@@ -259,11 +260,8 @@ std::wstring RecentChangesMenuPath(const Tab& tab, bool background);
 void AppendRecentChangesCommand(std::vector<ui::FluentMenuItem>& items,
                                 const std::wstring& path);
 
-// Appends the merged Explorer section at the very bottom: separator, then one
-// row per entry. Software submenus become one-level flyout headers (children
-// on FluentMenuItem); other rows stay flat. Drops entries whose text
-// duplicates an existing row (case-insensitive). Hard safety cap is 48; the
-// user-facing default (32) is applied earlier by ApplyExplorerPrefs.
+// Appends the Explorer section and its flyouts. Known COM commands keep their
+// own rows when titles coincide. Rows without a handler still dedupe by title.
 void AppendShellSection(std::vector<ui::FluentMenuItem>& items,
                         const std::vector<ShellMenuEntry>& entries);
 

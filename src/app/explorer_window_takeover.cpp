@@ -529,9 +529,11 @@ private:
         if (event == EVENT_OBJECT_SHOW) {
             DWORD pid = 0;
             GetWindowThreadProcessId(hwnd, &pid);
+            const bool known = watcher->known_.contains(hwnd);
             diagnostics::runtime::Event("explorer_window_shown", {
                 {"window", reinterpret_cast<uintptr_t>(hwnd)}, {"source_pid", pid},
-                {"already_known", watcher->known_.contains(hwnd)}, {"event_tick", event_tick}});
+                {"already_known", known}, {"event_tick", event_tick}});
+            if (!known) PostThreadMessageW(GetCurrentThreadId(), kScanMessage, 0, 0);
         }
         if (!(GetAsyncKeyState(VK_SHIFT) & 0x8000)) return;
         auto identity = std::make_shared<WindowIdentity>();
@@ -701,6 +703,11 @@ private:
             CoTaskMemFree(path);
         } else if (IsThisPc(pidl.get())) {
             probe.supported = true;
+        } else if (SUCCEEDED(SHGetNameFromIDList(pidl.get(), SIGDN_DESKTOPABSOLUTEPARSING, &path)) && path) {
+            probe.home_view = IsExplorerHomeLocation(path);
+            if (probe.home_view) request.folder = path;
+            probe.supported = probe.home_view;
+            CoTaskMemFree(path);
         }
         if (!probe.supported) return;
         // GetSelection fails when nothing is selected, which is a valid (empty)
@@ -709,6 +716,12 @@ private:
         if (FAILED(folder_view->ItemCount(SVGIO_SELECTION, &selected))) return;
         if (selected == 0) {
             request.selection_read = true;
+            return;
+        }
+        // Home can select items from unrelated folders. Preserve that view rather
+        // than transferring a selection Pulse's default location cannot represent.
+        if (probe.home_view) {
+            probe.supported = false;
             return;
         }
         ComPtr<IShellItemArray> items;

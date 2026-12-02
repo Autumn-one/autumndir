@@ -146,7 +146,7 @@ void ShowReleaseNotes(AppState& state) {
 }
 
 void InstallUpdate(AppState& state) {
-    if (state.update_installer.installing()) return;
+    if (!app::UpdateChecker::Enabled() || state.update_installer.installing()) return;
     if (state.update_installer.Progress().active()) {
         state.update_installer.Stop();
         state.update_install_error = ERROR_CANCELLED;

@@ -117,6 +117,7 @@ constexpr uint32_t kRowEnabled = 1u << 0;
 constexpr uint32_t kRowSeparator = 1u << 1;
 constexpr uint32_t kRowHasChildren = 1u << 2;
 constexpr uint32_t kRowChild = 1u << 3;
+constexpr uint32_t kRowPackaged = 1u << 4;
 
 class Fnv {
 public:
@@ -322,6 +323,7 @@ std::vector<uint8_t> SerializeCtxLayout(const CtxLayoutRecords& records, std::ws
             if (row.separator_after) flags |= kRowSeparator;
             if (row.has_children) flags |= kRowHasChildren;
             if (row.child) flags |= kRowChild;
+            if (row.packaged) flags |= kRowPackaged;
             flags |= static_cast<uint32_t>(row.depth) << 8;
             PutU32(out, row.id);
             PutU32(out, flags);
@@ -377,6 +379,7 @@ bool ParseCtxLayout(const uint8_t* data, size_t size, std::wstring_view build,
             row.separator_after = (flags & kRowSeparator) != 0;
             row.has_children = (flags & kRowHasChildren) != 0;
             row.child = (flags & kRowChild) != 0;
+            row.packaged = (flags & kRowPackaged) != 0;
             row.depth = static_cast<uint8_t>((flags >> 8) & 0xFF);
             row.mnemonic = static_cast<wchar_t>(mnemonic);
             record.rows.push_back(std::move(row));

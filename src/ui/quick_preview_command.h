@@ -122,11 +122,17 @@ inline bool CanApplyPreviewFileAction(bool folder_listing, bool selected_archive
     return folder_listing || !selected_archive_entry;
 }
 
+inline bool IsBatchPreviewAction(QuickPreviewAction action) {
+    return action == QuickPreviewAction::Copy || action == QuickPreviewAction::Cut ||
+           action == QuickPreviewAction::CopyPath || action == QuickPreviewAction::Delete;
+}
+
 struct QuickPreviewCommand {
     QuickPreviewAction action = QuickPreviewAction::None;
     QuickPreviewItem target;
     bool shift = false;
     bool folder_child = false;
+    std::vector<std::wstring> batch_paths;
 };
 
 // Window messages carry a token, never a borrowed selection or heap pointer.

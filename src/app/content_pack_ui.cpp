@@ -104,6 +104,7 @@ bool AskInstall(AppState& s, app::ContentPackState state) {
 // lets packs update themselves. Only installed.json is read here, never the
 // files, so this costs nothing at startup.
 void MaybeUpdateInBackground(AppState& s) {
+    if (!app::UpdateChecker::Enabled()) return;
     const auto& release = app::ContentPackRelease();
     if (!release.file_count) return;
     const std::wstring root = packs::PacksRoot();

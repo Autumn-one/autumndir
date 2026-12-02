@@ -24,7 +24,7 @@ struct ExplorerSourceScope;
 class ExplorerSubmissionPort;
 
 struct ExplorerTakeoverRequest {
-    std::wstring folder;               // file system folder; empty = This PC
+    std::wstring folder;               // filesystem path, Home parsing name, or empty for This PC
     std::vector<std::wstring> names;   // items selected in the Explorer window
     std::shared_ptr<ExplorerHandoff> handoff;
     bool selection_read = false;

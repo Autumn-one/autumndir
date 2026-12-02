@@ -16,6 +16,7 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 . "$PSScriptRoot/release_payload.ps1"
 $version = (Get-Content -LiteralPath (Join-Path $repo 'version.txt') -TotalCount 1).Trim()
+$repository = (Get-Content -LiteralPath (Join-Path $repo 'cmake/release-repository.txt') -Raw).Trim()
 $label = if ($Key -eq 'ai') { 'AI pack' } else { 'Content pack' }
 $executables = if ($Key -eq 'ai') { $PulseAiPackExecutables } else { $PulseContentPackExecutables }
 $manifestPath = Join-Path $PackDir "$Key-pack-assets.json"
@@ -23,7 +24,7 @@ if (-not (Test-Path -LiteralPath $manifestPath)) { throw "Missing $label manifes
 $pack = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
 if ($pack.key -ne $Key) { throw "Unexpected $label key: $($pack.key)" }
 if ($pack.version -ne $version) { throw "$label is version $($pack.version), expected $version" }
-if ($pack.base_url -ne "https://github.com/jimmgreen/pulse/releases/download/v$version/") {
+if ($pack.base_url -ne "https://github.com/$repository/releases/download/v$version/") {
     throw "$label points at another release: $($pack.base_url)"
 }
 $names = @($pack.files | ForEach-Object { $_.name } | Sort-Object)

@@ -106,6 +106,80 @@ int RowIndex(const std::vector<pulse::ui::FluentMenuItem>& rows, const wchar_t* 
     return -1;
 }
 
+int ShellProviderTests() {
+    using namespace pulse;
+    app::ContextMenuPrefs prefs;
+    prefs.persist = false;
+    app::ContextMenuController controller;
+    constexpr uint32_t session = 10;
+    uint32_t invoked = 0;
+    std::wstring invoked_text;
+    app::ContextMenuController::ShellOperations operations;
+    operations.query = [](auto, HWND, bool, bool, auto) { return session; };
+    operations.invoke = [&](uint32_t, uint32_t id, std::wstring, std::wstring text) {
+        invoked = id;
+        invoked_text = std::move(text);
+    };
+    controller.SetShellOperations(std::move(operations));
+
+    auto remove = Row(7, L"{MODERN}", L"", L"Delete(D)");
+    remove.handler = L"Cleaner";
+    remove.mnemonic = L'D';
+    remove.packaged = true;
+    auto inspect = remove;
+    inspect.id = 8;
+    inspect.text = L"Inspect with Cleaner";
+    auto descriptive = remove;
+    descriptive.id = 9;
+    descriptive.text = L"Remove unused extensions";
+    const auto classic = Row(2, L"{CLASSIC}", L"", L"Delete(D)");
+    const std::vector base = {MenuRow(app::CmdDelete, L"Delete(D)")};
+    controller.StartQuery(prefs, nullptr, {L"C:\\fixture\\item.txt"}, false, L".txt", false, {}, {});
+    controller.CompleteComQuery(session, {classic, remove, inspect, descriptive}, 100, false);
+    controller.OpenMenu(base);
+    bool prefs_changed = false;
+    const auto display = controller.BuildOpenDisplay(prefs, base, prefs_changed);
+    const int visible = RowIndex(display, L"Cleaner · Delete(D)");
+    Check(visible >= 0 && display[visible].command == app::CmdShellComBase + 7 &&
+              display[visible].mnemonic == L'D' && display[visible].enabled &&
+              RowIndex(display, L"Inspect with Cleaner") >= 0 &&
+              RowIndex(display, L"Remove unused extensions") >= 0,
+          "a standalone packaged action identifies its provider and keeps its command and access key");
+    Check(std::count_if(display.begin(), display.end(), [](const auto& row) {
+              return row.text == L"Delete(D)";
+          }) == 2,
+          "a classic extension and a built-in action with the same title both stay available");
+    Check(std::any_of(prefs.seen.begin(), prefs.seen.end(), [](const auto& item) {
+              return item.tree_node && item.text == L"Cleaner · Delete(D)" &&
+                  item.key.find(L"t:delete:v") != std::wstring::npos;
+          }),
+          "settings display the provider without changing the stored action key");
+    controller.CloseMenu();
+    if (visible >= 0) controller.ExecuteShellCommand(display[visible].command, {}, {});
+    Check(invoked == 7 && invoked_text == L"Delete(D)", "the displayed action invokes the original Shell command");
+
+    app::CtxLayoutRecords records;
+    records[L".txt"].rows = {classic, remove};
+    const auto bytes = app::SerializeCtxLayout(records, L"test");
+    app::CtxLayoutRecords parsed;
+    Check(app::ParseCtxLayout(bytes.data(), bytes.size(), L"test", parsed) &&
+              parsed.contains(L".txt") && parsed.at(L".txt").rows.size() == 2 &&
+              !parsed.at(L".txt").rows[0].packaged && parsed.at(L".txt").rows[1].packaged,
+          "the cached first frame retains packaged action provenance");
+
+    auto a = MenuRow(11, L"Settings");
+    a.shell_clsid = L"{PROVIDER-A}";
+    auto b = MenuRow(12, L"Settings");
+    b.shell_clsid = L"{PROVIDER-B}";
+    auto fresh_b = b;
+    fresh_b.command = 20;
+    const auto reconciled = app::ReconcileCtxDisplay({a, b}, {fresh_b});
+    Check(reconciled.size() == 2 && !reconciled[0].enabled && reconciled[0].shell_clsid == a.shell_clsid &&
+              reconciled[1].enabled && reconciled[1].shell_clsid == b.shell_clsid && reconciled[1].command == 20,
+          "refreshing a menu does not swap actions from different handlers with the same title");
+    return failures ? 1 : 0;
+}
+
 } // namespace
 
 #include "shell_action_routing_test.inc"
@@ -115,6 +189,7 @@ int RowIndex(const std::vector<pulse::ui::FluentMenuItem>& rows, const wchar_t* 
 #include "menu_tree_preferences_test.inc"
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--shell-providers-only") return ShellProviderTests();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--tree-cpu-bench") return MenuTreeCpuBench();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--tree-prefs-only") return MenuTreePreferencesTests();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--cache-reuse-only") return MenuCacheReuseTests();

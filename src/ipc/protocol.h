@@ -147,6 +147,7 @@ enum CtxItemFlags : uint32_t {
     CTX_ITEM_SEPARATOR_AFTER = 2,
     CTX_ITEM_HAS_CHILDREN = 4,  // submenu header; item_id is not invokable
     CTX_ITEM_CHILD = 8,         // belongs to the nearest preceding header
+    CTX_ITEM_PACKAGED = 16,    // handler is the package's display name
 };
 inline constexpr uint32_t CTX_ITEM_DEPTH_SHIFT = 8;
 inline uint32_t PackCtxItemDepth(uint8_t depth) { return uint32_t(depth) << CTX_ITEM_DEPTH_SHIFT; }

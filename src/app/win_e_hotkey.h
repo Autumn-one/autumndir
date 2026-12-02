@@ -44,7 +44,7 @@ private:
     HWND last_foreground_ = nullptr;
     uint64_t refresh_tick_ = 0, cycle_ = 0;
     unsigned hook_generation_ = 0;
-    bool trace_chord_ = false, chord_pending_ = false, pending_accepted_ = false;
+    bool trace_chord_ = false, chord_pending_ = false;
     inline static thread_local WinEHotkey* current_ = nullptr;
 };
 }

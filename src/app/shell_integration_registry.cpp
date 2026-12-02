@@ -172,7 +172,7 @@ bool Decode(const Value& encoded, size_t count, Snapshot& snapshot) {
     return offset == encoded.bytes.size();
 }
 
-std::vector<Binding> Bindings(const std::wstring& group, const std::wstring& exe, bool legacy_command = false) {
+std::vector<Binding> CoreBindings(const std::wstring& group, const std::wstring& exe, bool legacy_command = false) {
     std::wstring shell, verb, line;
     const std::wstring prefix = L"\"" + exe + L"\" " +
         (legacy_command ? std::wstring() : std::wstring(shell_open_entry::kArgument) + L" ");
@@ -200,6 +200,32 @@ std::vector<Binding> Bindings(const std::wstring& group, const std::wstring& exe
     if (group == L"Directory" || group == L"Drive")
         result.push_back({verb, L"DelegateExecute", String(L"")}); // compatibility with old Pulse values
     return result;
+}
+
+// These values can cause Explorer to bypass Directory/Drive's default verb.
+// Capture them with the other bindings so our removals can be rolled back.
+constexpr const wchar_t* kHideMarkers[] = {L"HideBasedOnVelocityId", L"LegacyDisable", L"ProgrammaticAccessOnly",
+                                           L"NeverDefault", L"Extended", L"OnlyInBrowserWindow", L"AppliesTo"};
+constexpr size_t kOldFolderBindingCount = 4;
+constexpr size_t kFolderBindingCount = kOldFolderBindingCount + std::size(kHideMarkers);
+
+std::vector<Binding> Bindings(const std::wstring& group, const std::wstring& exe) {
+    auto result = CoreBindings(group, exe);
+    if (group == L"Directory" || group == L"Drive") {
+        const auto verb = L"Software\\Classes\\" + group + L"\\shell\\open";
+        for (const auto* marker : kHideMarkers) result.push_back({verb, marker, {}});
+    }
+    return result;
+}
+
+bool DecodeSnapshot(const Value& encoded, size_t count, Snapshot& snapshot) {
+    if (Decode(encoded, count, snapshot)) return true;
+    if (count != kFolderBindingCount || !Decode(encoded, kOldFolderBindingCount, snapshot)) return false;
+    // Older snapshots have no information about the original marker values.
+    // Adding empty pairs preserves every marker that is still present.
+    snapshot.before.resize(count);
+    snapshot.written.resize(count);
+    return true;
 }
 
 std::vector<std::wstring> Groups(ShellIntegrationKind kind) {
@@ -238,48 +264,14 @@ bool Flush(const std::wstring& key, bool missing_ok = false) {
     return result == ERROR_SUCCESS;
 }
 
-// Menu cleanup tools hide a verb with these values (Pulse's 系统右键菜单 page
-// writes the same ones but never on open). On the open verb that Pulse makes
-// the Directory/Drive default they hide Pulse itself, and Explorer then runs
-// the first other verb instead - Visual Studio's AnyCode in #228. Stock
-// Windows has no Directory\shell\open or Drive\shell\open, so there they
-// only ever hide Pulse's command: taking over removes them, and while one is
-// present the takeover is not in effect. Kept out of Bindings(): the
-// snapshot format is fixed by its count.
-// Tools also set NeverDefault, Extended (Shift only), OnlyInBrowserWindow or
-// AppliesTo. With NeverDefault, a double-click on the desktop opened
-// Explorer through Folder\shell\open. The others hide the verb in the same
-// way.
-constexpr const wchar_t* kHideMarkers[] = {L"HideBasedOnVelocityId", L"LegacyDisable", L"ProgrammaticAccessOnly",
-                                           L"NeverDefault", L"Extended", L"OnlyInBrowserWindow", L"AppliesTo"};
-
-bool HasDefaultOpenVerb(const std::wstring& group) { return group == L"Directory" || group == L"Drive"; }
-
-std::wstring DefaultOpenVerbKey(const std::wstring& group) {
-    return L"Software\\Classes\\" + group + L"\\shell\\open";
-}
-
-bool DefaultOpenVerbHidden(const std::wstring& group) {
-    if (!HasDefaultOpenVerb(group)) return false;
-    for (const auto* name : kHideMarkers) {
-        Value value;
-        if (!Read(DefaultOpenVerbKey(group), name, value) || value.exists) return true;
+bool FlushBindings(const std::vector<Binding>& bindings) {
+    std::wstring_view previous;
+    for (const auto& binding : bindings) {
+        if (binding.key == previous) continue;
+        if (!Flush(binding.key, true)) return false;
+        previous = binding.key;
     }
-    return false;
-}
-
-bool UnhideDefaultOpenVerb(const std::wstring& group) {
-    if (!HasDefaultOpenVerb(group)) return true;
-    const std::wstring key = DefaultOpenVerbKey(group);
-    bool changed = false;
-    for (const auto* name : kHideMarkers) {
-        Value value;
-        if (!Read(key, name, value)) return false;
-        if (!value.exists) continue;
-        if (!Write(key, name, Value{})) return false;
-        changed = true;
-    }
-    return !changed || Flush(key, true);
+    return true;
 }
 
 bool WriteDurable(const std::wstring& key, const std::wstring& name, const Value& value) {
@@ -290,7 +282,7 @@ bool LegacyResidue(std::vector<Binding>& bindings, std::vector<Value>& current) 
     bindings.clear();
     current.clear();
     for (const auto* group : {L"Directory", L"Drive", L"WinE", L"ThisPc"}) {
-        const auto group_bindings = Bindings(group, L"");
+        const auto group_bindings = CoreBindings(group, L"");
         HKEY backup = nullptr;
         const auto status = RegOpenKeyExW(HKEY_CURRENT_USER, (std::wstring(kBackupRoot) + group).c_str(),
                                          0, KEY_QUERY_VALUE, &backup);
@@ -329,7 +321,7 @@ bool ReadLegacyRepair(std::vector<Binding>& bindings, Snapshot& journal, bool& e
     bindings.clear();
     std::vector<Value> expected;
     for (const auto* group : {L"Directory", L"Drive", L"WinE", L"ThisPc"}) {
-        const auto entries = Bindings(group, L"");
+        const auto entries = CoreBindings(group, L"");
         for (size_t i = 0; i < entries.size(); ++i) {
             bindings.push_back(entries[i]);
             const bool absent = i == 0 || (i == 1 &&
@@ -364,9 +356,12 @@ bool DecodeUpgrade(const Value& encoded, size_t count, UpgradeJournal& journal) 
     Snapshot envelope;
     if (!Decode(encoded, 2, envelope)) return false;
     journal.stored = envelope.before[0];
-    return Decode(envelope.before[1], count, journal.changes) &&
-        Decode(envelope.written[0], count, journal.original) &&
-        Decode(envelope.written[1], count, journal.next);
+    const auto decode = [&](size_t bindings) {
+        return Decode(envelope.before[1], bindings, journal.changes) &&
+            Decode(envelope.written[0], bindings, journal.original) &&
+            Decode(envelope.written[1], bindings, journal.next);
+    };
+    return decode(count) || (count == kFolderBindingCount && decode(kOldFolderBindingCount));
 }
 
 bool JournalForExecutable(const UpgradeJournal& journal, const std::wstring& exe) {
@@ -375,7 +370,8 @@ bool JournalForExecutable(const UpgradeJournal& journal, const std::wstring& exe
 }
 
 bool FinishUpgrade(const std::wstring& group, const UpgradeJournal& journal, bool restore) {
-    const auto bindings = Bindings(group, L"");
+    auto bindings = Bindings(group, L"");
+    bindings.resize(journal.changes.before.size());
     const auto key = std::wstring(kBackupRoot) + group;
     // A previous journal write may have failed to flush. Never mutate Classes
     // until this invocation has confirmed that the recovery proof is durable.
@@ -413,8 +409,7 @@ bool FinishUpgrade(const std::wstring& group, const UpgradeJournal& journal, boo
             !SameValue(current, journal.changes.written[i])) return false;
         if (!Write(bindings[i].key, bindings[i].name, target[i])) return false;
     }
-    for (const auto& binding : bindings)
-        if (!Flush(binding.key, true)) return false;
+    if (!FlushBindings(bindings)) return false;
     if (restore && !WriteDurable(key, L"Snapshot", Value{})) return false;
     if (!WriteDurable(key, L"PendingUpgrade", Value{})) return false;
     if (!WriteDurable(key, L"UpgradeJournal", Value{})) return false;
@@ -422,7 +417,8 @@ bool FinishUpgrade(const std::wstring& group, const UpgradeJournal& journal, boo
 }
 
 void RollbackUpgrade(const std::wstring& group, const UpgradeJournal& journal) {
-    const auto bindings = Bindings(group, L"");
+    auto bindings = Bindings(group, L"");
+    bindings.resize(journal.changes.before.size());
     const auto key = std::wstring(kBackupRoot) + group;
     Value proof;
     // Once the journal has been removed, the new Snapshot is already durable.
@@ -438,8 +434,7 @@ void RollbackUpgrade(const std::wstring& group, const UpgradeJournal& journal) {
         restored = Write(bindings[i].key, bindings[i].name, journal.changes.before[i]) && restored;
     }
     if (!restored) return;
-    for (const auto& binding : bindings)
-        if (!Flush(binding.key, true)) return;
+    if (!FlushBindings(bindings)) return;
     if (WriteDurable(key, L"Snapshot", journal.stored))
         WriteDurable(key, L"UpgradeJournal", Value{});
 }
@@ -470,7 +465,7 @@ bool ApplyGroup(const std::wstring& group, const std::wstring& exe, bool on) {
     Value stored;
     if (!Read(backup_key, L"Snapshot", stored)) return false;
     Snapshot previous;
-    const bool valid = Decode(stored, bindings.size(), previous);
+    const bool valid = DecodeSnapshot(stored, bindings.size(), previous);
     const bool command_ours = ShellCommandTargetsExecutable(Text(current[0]), exe);
     // The snapshot proves Pulse wrote the command in place, possibly another
     // copy of it (an older install folder, a portable or development build):
@@ -494,7 +489,8 @@ bool ApplyGroup(const std::wstring& group, const std::wstring& exe, bool on) {
             if ((owned || removed_anchor) &&
                 (SameValue(current[i], previous.written[i]) || (removed_anchor && i == 0)))
                 next.before[i] = previous.before[i];
-            else if (!valid && command_ours && (i == 0 || SameValue(current[i], bindings[i].desired))) {
+            else if (!valid && command_ours && bindings[i].desired.exists &&
+                     (i == 0 || SameValue(current[i], bindings[i].desired))) {
                 next.before[i].known = false; // legacy state is not an original-value backup
                 next.before[i].exists = false;
                 next.before[i].bytes.clear();
@@ -551,6 +547,7 @@ bool ApplyGroup(const std::wstring& group, const std::wstring& exe, bool on) {
         Value actual;
         if (!Read(bindings[i].key, bindings[i].name, actual)) { ok = false; write_failed = true; continue; }
         if (!SameValue(actual, previous.written[i])) continue;
+        if (previous.before[i].known && SameValue(actual, previous.before[i])) continue;
         if (!previous.before[i].known) {
             // Retaining our empty DelegateExecute after removing our command
             // disables Explorer's inherited handler (#81). Restore any legacy
@@ -621,7 +618,7 @@ bool ApplyShellIntegration(ShellIntegrationKind kind, const std::wstring& exe, b
     } recording;
     bool ok = true;
     for (const auto& group : Groups(kind)) {
-        const bool applied = ApplyGroup(group, exe, on) && (!on || UnhideDefaultOpenVerb(group));
+        const bool applied = ApplyGroup(group, exe, on);
         if (!applied && t_failure.kind == ShellIntegrationFailureKind::None) {
             t_failure.kind = ShellIntegrationFailureKind::Unknown;
             t_failure.key = std::wstring(kBackupRoot) + group;
@@ -668,9 +665,8 @@ bool ReadShellIntegration(ShellIntegrationKind kind, const std::wstring& exe) {
             Value actual;
             if (!Read(binding.key, binding.name, actual)) return false;
             if (!SameValue(actual, binding.desired) &&
-                (i != 0 || !SameValue(actual, Bindings(group, exe, true).front().desired))) return false;
+                (i != 0 || !SameValue(actual, CoreBindings(group, exe, true).front().desired))) return false;
         }
-        if (DefaultOpenVerbHidden(group)) return false;
     }
     return true;
 }
@@ -690,7 +686,7 @@ bool HasShellIntegrationOwnership(ShellIntegrationKind kind, const std::wstring&
         Value stored;
         Snapshot snapshot;
         const bool proven = Read(std::wstring(kBackupRoot) + group, L"Snapshot", stored) &&
-            Decode(stored, bindings.size(), snapshot);
+            DecodeSnapshot(stored, bindings.size(), snapshot);
         // Another copy of Pulse wrote it (ApplyGroup): this copy restores it.
         if (actual.exists) {
             if (proven && SameValue(actual, snapshot.written[0])) return true;
@@ -701,7 +697,7 @@ bool HasShellIntegrationOwnership(ShellIntegrationKind kind, const std::wstring&
         // A previous restore may have removed the command first. Keep repair
         // available while a snapshot-proven override still masks Explorer.
         for (size_t i = 1; i < bindings.size(); ++i) {
-            if (Read(bindings[i].key, bindings[i].name, actual) && actual.exists &&
+            if (Read(bindings[i].key, bindings[i].name, actual) &&
                 SameValue(actual, snapshot.written[i]) &&
                 !SameValue(actual, snapshot.before[i])) return true;
         }
@@ -784,12 +780,12 @@ bool PrepareShellIntegrationUpgrade(ShellIntegrationKind kind, const std::wstrin
         Value stored;
         if (!Read(key, L"Snapshot", stored)) { ok = false; continue; }
         Snapshot snapshot;
-        const bool valid = Decode(stored, bindings.size(), snapshot);
+        const bool valid = DecodeSnapshot(stored, bindings.size(), snapshot);
         if (stored.exists && (!valid || !SameValue(current[0], snapshot.written[0]))) { ok = false; continue; }
         if (!valid) {
             snapshot.before = current;
             for (size_t i = 0; i < bindings.size(); ++i) {
-                if (i == 0 || SameValue(current[i], bindings[i].desired)) {
+                if (bindings[i].desired.exists && (i == 0 || SameValue(current[i], bindings[i].desired))) {
                     snapshot.before[i] = {};
                     snapshot.before[i].known = false;
                     ImportLegacyBackup(bindings, i, snapshot.before[i]);
@@ -834,7 +830,7 @@ bool UpgradeShellIntegration(ShellIntegrationKind kind, const std::wstring& prev
         Value stored;
         if (!Read(backup_key, L"Snapshot", stored)) { ok = false; continue; }
         Snapshot snapshot;
-        const bool valid = Decode(stored, old.size(), snapshot);
+        const bool valid = DecodeSnapshot(stored, old.size(), snapshot);
         if (stored.exists && !valid) { ok = false; continue; }
         Value pending;
         if (!Read(backup_key, L"PendingUpgrade", pending)) { ok = false; continue; }
@@ -851,7 +847,7 @@ bool UpgradeShellIntegration(ShellIntegrationKind kind, const std::wstring& prev
             snapshot.before = current;
             for (size_t i = 0; i < old.size(); ++i) {
                 // A pre-snapshot uninstaller may already have erased these.
-                if (!current[i].exists || i == 0 || SameValue(current[i], old[i].desired)) {
+                if (old[i].desired.exists && (!current[i].exists || i == 0 || SameValue(current[i], old[i].desired))) {
                     snapshot.before[i].known = false;
                     snapshot.before[i].exists = false;
                     snapshot.before[i].bytes.clear();

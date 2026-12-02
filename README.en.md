@@ -6,7 +6,7 @@
 
 A file manager for Windows with multiple panes and saved workspaces, indexed and pinyin search, rich previews, a photo wall, tags and aliases, batch renaming with previews, and a Pulse assistant that proposes a plan for you to approve.
 
-[Download the latest release](https://github.com/jimmgreen/pulse/releases/latest) · [1.0.59 release notes](docs/releases/1.0.59.en.md) · [Release history](https://github.com/jimmgreen/pulse/releases) · [Report an issue](https://github.com/jimmgreen/pulse/issues) · [简体中文](README.md)
+[Download the latest release](https://github.com/Autumn-one/autumndir/releases/latest) · [0.0.1 release notes](docs/releases/0.0.1.en.md) · [Release history](https://github.com/Autumn-one/autumndir/releases) · [Report an issue](https://github.com/Autumn-one/autumndir/issues) · [简体中文](README.md)
 
 > The current source version is **1.0.59**; see Releases for available downloads. Supports Windows 10/11 x64, with a separate Windows 8.1 x64-compatible edition. The interface supports Simplified Chinese, Traditional Chinese and English.
 
@@ -146,7 +146,7 @@ A **Windows x64 C++20 source SDK, currently SDK preview 3**, provides interfaces
 | Windows | Windows 10 / Windows 11 x64 | `PulseSetup-<version>.exe` |
 | Windows 8.1 compatible | Windows 8.1 x64 | `PulseSetup-<version>-win81.exe` |
 
-Download an installer from [Releases](https://github.com/jimmgreen/pulse/releases/latest) and follow the wizard. Enable the PulseIndex service for whole-drive indexed search. New portable ZIP editions are no longer provided from 1.0.58 onward. Some previews, full-text search and external AI connections use on-demand enhancement packs.
+Download an installer from [Releases](https://github.com/Autumn-one/autumndir/releases/latest) and follow the wizard. Enable the PulseIndex service for whole-drive indexed search. New portable ZIP editions are no longer provided from 1.0.58 onward. Some previews, full-text search and external AI connections use on-demand enhancement packs.
 
 Pulse can check for updates in the background, or you can check manually under About & diagnostics. **Update and restart** downloads and verifies the installer, waits for ongoing tasks, saves the session, then installs and restores your windows. Any required Windows administrator confirmation still needs your approval. Downloads and waiting can be cancelled; updates do not forcibly interrupt file operations.
 
@@ -175,7 +175,7 @@ Built with C++20, Win32, Direct2D and DirectComposition. File-system, indexing, 
 
 ## Documentation and feedback
 
-[Release notes](docs/releases/1.0.59.en.md) · [Windows compatibility](docs/windows-compatibility.md) · [Index storage and migration](docs/index-migration.md) · [AI and MCP](docs/ai-pack.md) · [Native extension documentation](docs/extensions-index.md) · [Report an issue](https://github.com/jimmgreen/pulse/issues)
+[Release notes](docs/releases/0.0.1.en.md) · [Windows compatibility](docs/windows-compatibility.md) · [Index storage and migration](docs/index-migration.md) · [AI and MCP](docs/ai-pack.md) · [Native extension documentation](docs/extensions-index.md) · [Report an issue](https://github.com/Autumn-one/autumndir/issues)
 
 When reporting an issue, include your Pulse and Windows versions, reproduction steps, and relevant screenshots or diagnostics. Remove credentials and private file contents before sharing.
 

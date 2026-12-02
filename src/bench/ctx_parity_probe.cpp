@@ -160,6 +160,7 @@ struct Row {
     bool owner_draw = false;
     pulse::common::MenuIconRef icon;
     pulse::common::MenuIconRef native_icon;
+    std::wstring original_text;
 };
 
 // Extensions are foreign code; a fault in one must not end the probe.
@@ -366,7 +367,7 @@ const Row* FindRow(const std::vector<Row>& rows, const Row& wanted) {
     const std::wstring key = MatchKey(wanted.text);
     if (!key.empty())
         for (const auto& row : rows)
-            if (MatchKey(row.text) == key) return &row;
+            if (MatchKey(row.original_text.empty() ? row.text : row.original_text) == key) return &row;
     if (!wanted.verb.empty())
         for (const auto& row : rows)
             if (!row.verb.empty() && _wcsicmp(row.verb.c_str(), wanted.verb.c_str()) == 0) return &row;
@@ -437,6 +438,13 @@ std::vector<Row> DisplayRows(const std::wstring& path, const std::wstring& verb_
         ++shell_top;
         Row row;
         row.text = pulse::ipc::CleanMenuText(item.text);
+        if (item.command > pulse::app::CmdShellComBase && !item.shell_clsid.empty()) {
+            const auto id = static_cast<uint32_t>(item.command - pulse::app::CmdShellComBase);
+            const auto source = std::find_if(items.begin(), items.end(), [&](const auto& candidate) {
+                return candidate.id == id && candidate.clsid == item.shell_clsid && candidate.packaged;
+            });
+            if (source != items.end()) row.original_text = source->text;
+        }
         row.submenu = !item.children.empty();
         row.source = L"display";
         rows.push_back(row);
@@ -560,6 +568,7 @@ void ProbePath(const std::wstring& path, bool extended) {
             shell_item.clsid = item.clsid;
             shell_item.handler = item.handler;
             shell_item.mnemonic = item.mnemonic;
+            shell_item.packaged = item.packaged;
             shell_item.icon = item.icon;
             shell_item.depth = item.depth;
             kept_items.push_back(std::move(shell_item));

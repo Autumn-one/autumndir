@@ -419,6 +419,9 @@ int wmain() {
     Set(open_verb, L"LegacyDisable", L"");
     Set(open_verb, L"ProgrammaticAccessOnly", L"");
     SetDword(open_verb, L"HideBasedOnVelocityId", 0x639bc8);
+    const auto legacy_disable = Read(open_verb, L"LegacyDisable");
+    const auto programmatic = Read(open_verb, L"ProgrammaticAccessOnly");
+    const auto velocity = Read(open_verb, L"HideBasedOnVelocityId");
     Check(ApplyShellIntegration(ShellIntegrationKind::Folders, exe, true) &&
           ReadShellIntegration(ShellIntegrationKind::Folders, exe) &&
           !Read(open_verb, L"LegacyDisable").exists && !Read(open_verb, L"ProgrammaticAccessOnly").exists &&
@@ -432,8 +435,10 @@ int wmain() {
         {L"OnlyInBrowserWindow", L"", "a browser-window-only open verb reads as not in effect; taking over clears it"},
         {L"AppliesTo", L"System.ItemName:=\"none\"", "an AppliesTo open verb reads as not in effect; taking over clears it"},
     };
+    std::vector<Value> marker_values;
     for (const auto& marker : markers) {
         Set(open_verb, marker.name, marker.value);
+        marker_values.push_back(Read(open_verb, marker.name));
         const bool hidden = !ReadShellIntegration(ShellIntegrationKind::Folders, exe) &&
             HasShellIntegrationOwnership(ShellIntegrationKind::Folders, exe);
         Check(hidden && ApplyShellIntegration(ShellIntegrationKind::Folders, exe, true) &&
@@ -441,15 +446,27 @@ int wmain() {
               marker.label);
     }
     Set(drive_open, L"LegacyDisable", L"");
+    const auto drive_marker = Read(drive_open, L"LegacyDisable");
     Check(!ReadShellIntegration(ShellIntegrationKind::Folders, exe) &&
           HasShellIntegrationOwnership(ShellIntegrationKind::Folders, exe),
           "a hidden open verb reads as not in effect, still owned by Pulse");
     Check(ApplyShellIntegration(ShellIntegrationKind::Folders, exe, true) &&
           ReadShellIntegration(ShellIntegrationKind::Folders, exe) && !Read(drive_open, L"LegacyDisable").exists,
           "enabling again unhides it");
-    Check(ApplyShellIntegration(ShellIntegrationKind::Folders, exe, false) && !KeyExists(shell) &&
-          !KeyExists(L"Software\\Classes\\Drive\\shell"),
-          "turning off then leaves no open verb behind");
+    Check(ApplyShellIntegration(ShellIntegrationKind::Folders, exe, false) && !Read(command).exists &&
+          !Read(shell).exists && !HasShellIntegrationOwnership(ShellIntegrationKind::Folders, exe),
+          "turning off removes the Pulse command and default verb");
+    bool markers_restored = Read(open_verb, L"LegacyDisable") == legacy_disable &&
+        Read(open_verb, L"ProgrammaticAccessOnly") == programmatic &&
+        Read(open_verb, L"HideBasedOnVelocityId") == velocity && Read(drive_open, L"LegacyDisable") == drive_marker;
+    for (size_t i = 0; i < std::size(markers); ++i)
+        markers_restored = markers_restored && Read(open_verb, markers[i].name) == marker_values[i];
+    Check(markers_restored, "restore recovers each hidden verb value with its original type and bytes");
+    Check(ApplyShellIntegration(ShellIntegrationKind::Folders, exe, true), "reacquire folders after exact restoration");
+    Set(open_verb, L"AppliesTo", L"later rule");
+    const auto later_rule = Read(open_verb, L"AppliesTo");
+    Check(ApplyShellIntegration(ShellIntegrationKind::Folders, exe, false) &&
+          Read(open_verb, L"AppliesTo") == later_rule, "restore preserves a rule written later by another application");
     RegOverridePredefKey(HKEY_CURRENT_USER,nullptr); RegCloseKey(root);
     const LONG cleanup=RegDeleteTreeW(HKEY_CURRENT_USER,sandbox.c_str());
     Check(cleanup==ERROR_SUCCESS, "isolated registry fixture removed");

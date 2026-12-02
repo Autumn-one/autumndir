@@ -326,7 +326,8 @@ private:
     void ShowSizeMenu(POINT screen);
     // Archive view: the sort button's menu, drag-out, drop-in.
     void ShowArchiveSortMenu(const D2D1_RECT_F& anchor);
-    void AfterArchiveClick();
+    void ArchiveMouseDown(POINT point, WPARAM keys);
+    void FinishArchivePress(const POINT* release = nullptr);
     void StartArchiveDragOut();
     void UpdateArchiveDropTarget();
     DWORD ArchiveDragOver(const std::vector<std::wstring>& sources, POINT pt, DWORD allowed);
@@ -362,6 +363,8 @@ private:
     void StartKeyHint();
     QuickPreviewItem ActionTarget() const;
     void PostAction(QuickPreviewAction action, const QuickPreviewItem* target = nullptr);
+    void PostFolderBatchAction(QuickPreviewAction action, const std::vector<ArchivePreview::SelectedEntry>& entries);
+    void PostCommand(QuickPreviewCommand command);
     D2D1_RECT_F ChromeButtonRect(ChromeButton button) const;
     // "Rendered | Source" pill left of the chrome buttons; segment -1 = whole pill.
     D2D1_RECT_F MarkdownToggleRect(int segment) const;
@@ -646,8 +649,10 @@ private:
     NativeKind native_kind_ = NativeKind::None;
     ArchivePreview archive_;
     std::unique_ptr<ShellIconCache> archive_icons_;  // the main list's type icons, for archive tiles
-    bool archive_press_ = false;     // left button went down on an archive entry
+    bool archive_list_focused_ = false;
+    bool archive_press_ = false;     // archive listing has mouse capture for selection or drag-out
     POINT archive_press_at_{};
+    SIZE archive_drag_slop_{};
     bool archive_dragging_ = false;  // our own drag-out is running
     WindowDropTarget* archive_drop_ = nullptr;  // registered while an archive is shown
     bool archive_drop_tried_ = false;

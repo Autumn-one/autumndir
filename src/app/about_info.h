@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../ui/release_note_view.h"
+#include "pulse_version.h"
 
 #include <windows.h>
 #include <string>
@@ -11,9 +12,9 @@ namespace pulse::app {
 
 using AboutRow = std::pair<std::wstring, std::wstring>;  // label, value
 
-inline constexpr const wchar_t* kPulseHomepage = L"https://github.com/jimmgreen/pulse";
-inline constexpr const wchar_t* kPulseReleasesPage = L"https://github.com/jimmgreen/pulse/releases";
-// Other free, open-source apps by the same author, recommended on the About page.
+inline constexpr const wchar_t* kPulseHomepage = PULSE_RELEASE_REPOSITORY_URL;
+inline constexpr const wchar_t* kPulseReleasesPage = PULSE_RELEASE_REPOSITORY_URL L"/releases";
+// Other open-source apps shown on the About page.
 inline constexpr const wchar_t* kLumenPdfHomepage = L"https://github.com/jimmgreen/LumenPDF";
 inline constexpr const wchar_t* kLumaShotHomepage = L"https://github.com/jimmgreen/LumaShot";
 

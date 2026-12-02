@@ -857,6 +857,7 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
                 vm.settings_pack_raw_progress = packs.raw_progress;
                 vm.settings_pack_raw_update_version = packs.raw_update_version;
                 vm.settings_pack_download_source = packs.download_source;
+                vm.settings_pack_speed_test_enabled = app::UpdateChecker::Enabled();
                 for (int row = 0; row < app::kSourceProbeCount; ++row)
                     vm.settings_pack_speed_ms[row] = app::SourceProbeResult(row);
                 if (vm.settings_pack_speed_ms[2] != app::kSourceProbeNotRun) vm.settings_pack_proxy = app::SourceProbeProxy();

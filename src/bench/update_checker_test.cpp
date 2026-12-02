@@ -1,3 +1,4 @@
+#include "../app/download_source_probe.h"
 #include "../app/update_checker.h"
 #include "../app/update_transport.h"
 
@@ -188,6 +189,22 @@ bool TestFallback() {
 
 int main(int argc, char** argv) {
     using namespace pulse::app;
+    if (argc == 2 && std::string_view(argv[1]) == "--check-disabled") {
+        if (!Report("this build disables updates", !UpdateChecker::Enabled())) return 1;
+        const HWND window = CreateWindowExW(0, L"STATIC", L"Update check test", 0, 0, 0, 0, 0,
+            HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!Report("created a valid update notification endpoint", window != nullptr)) return 1;
+        UpdateChecker checker;
+        bool passed = Report("disabled updater refuses a check", !checker.CheckAsync(window, WM_APP + 1) &&
+            !checker.checking());
+        StartSourceProbe(window);
+        bool untouched = !SourceProbeRunning();
+        for (int row = 0; row < kSourceProbeCount; ++row)
+            untouched &= SourceProbeResult(row) == kSourceProbeNotRun;
+        passed &= Report("disabled updater does not probe update sources", untouched);
+        DestroyWindow(window);
+        return passed ? 0 : 1;
+    }
     if (!TestFallback()) return 1;
     if (argc == 2 && std::string_view(argv[1]) == "--check-live") {
         HWND window = CreateWindowExW(0, L"STATIC", L"Update check test", 0, 0, 0, 0, 0,

@@ -1,4 +1,5 @@
 #include "packaged_ctx_handlers.h"
+#include "ctx_handlers.h"
 
 #include "../common/path_utils.h"
 
@@ -113,6 +114,42 @@ std::wstring PackagePath(const std::wstring& full_name) {
     return path;
 }
 
+std::wstring EffectivePackagePath(const wchar_t* full_name, const std::wstring& install_path) {
+    using GetPath = LONG(WINAPI*)(PCWSTR, PackagePathType, UINT32*, PWSTR);
+    static const auto get_path = reinterpret_cast<GetPath>(
+        GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "GetPackagePathByFullName2"));
+    UINT32 length = 0;
+    if (!get_path || get_path(full_name, PackagePathType_Effective, &length, nullptr) !=
+                         ERROR_INSUFFICIENT_BUFFER || length == 0)
+        return install_path;
+    std::wstring path(length, L'\0');
+    if (get_path(full_name, PackagePathType_Effective, &length, path.data()) != ERROR_SUCCESS)
+        return install_path;
+    path.resize(wcsnlen(path.c_str(), path.size()));
+    return path;
+}
+
+std::wstring ReadServerPath(HKEY root, const std::wstring& key, const wchar_t* value) {
+    constexpr DWORD type = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
+    DWORD bytes = 0;
+    if (RegGetValueW(root, key.c_str(), value, type, nullptr, nullptr, &bytes) != ERROR_SUCCESS ||
+        bytes < sizeof(wchar_t) || bytes > 32768 * sizeof(wchar_t))
+        return {};
+    std::wstring path(bytes / sizeof(wchar_t), L'\0');
+    bytes = static_cast<DWORD>(path.size() * sizeof(wchar_t));
+    if (RegGetValueW(root, key.c_str(), value, type, nullptr, path.data(), &bytes) != ERROR_SUCCESS)
+        return {};
+    path.resize(wcsnlen(path.c_str(), path.size()));
+    if (path.size() >= 2 && path.front() == L'"' && path.back() == L'"')
+        path = path.substr(1, path.size() - 2);
+    std::replace(path.begin(), path.end(), L'/', L'\\');
+    return pulse::path::StripExtendedPathPrefix(path);
+}
+
+bool IsAbsoluteServerPath(std::wstring_view path) {
+    return path.starts_with(L"\\\\") || (path.size() >= 3 && path[1] == L':' && path[2] == L'\\');
+}
+
 std::vector<PackagedCtxVerb> ScanPackages() {
     std::vector<PackagedCtxVerb> out;
     HKEY packages = nullptr;
@@ -140,12 +177,17 @@ std::vector<PackagedCtxVerb> ScanPackages() {
         stream->Release();
         if (verbs.empty()) continue;
         const std::wstring name = ResolveDisplayName(full_name, identity, display);
+        const std::wstring effective_path = EffectivePackagePath(full_name, root);
         for (auto& verb : verbs) {
             if (std::any_of(out.begin(), out.end(), [&](const PackagedCtxVerb& seen) {
                     return seen.clsid_text == verb.clsid_text;
                 }))
                 continue;
             verb.name = name.empty() ? verb.verb_id : name;
+            std::wstring dll = ReadServerPath(packages,
+                std::wstring(full_name) + L"\\Class\\" + verb.clsid_text, L"DllPath");
+            if (!dll.empty() && PathIsRelativeW(dll.c_str())) dll = effective_path + L"\\" + dll;
+            if (IsAbsoluteServerPath(dll)) verb.server_path = std::move(dll);
             out.push_back(std::move(verb));
         }
     }
@@ -749,30 +791,32 @@ bool PackagedVerbMatches(const PackagedCtxVerb& verb, const std::vector<std::wst
     });
 }
 
-bool PackagedRowsDuplicate(const std::vector<std::wstring>& packaged_rows,
-                           const std::vector<std::wstring>& classic_rows) {
-    auto normalize = [](const std::wstring& text) {
-        std::wstring out;
-        for (wchar_t c : text)
-            if (c != L'&') out.push_back(static_cast<wchar_t>(std::towlower(c)));
-        const size_t first = out.find_first_not_of(L" \t");
-        if (first == std::wstring::npos) return std::wstring();
-        return out.substr(first, out.find_last_not_of(L" \t") - first + 1);
-    };
-    std::vector<std::wstring> classic;
-    for (const auto& row : classic_rows) {
-        std::wstring text = normalize(row);
-        if (!text.empty()) classic.push_back(std::move(text));
-    }
-    size_t rows = 0;
-    size_t duplicates = 0;
+std::wstring ContextMenuInprocServer(const std::wstring& clsid) {
+    return ReadServerPath(HKEY_CLASSES_ROOT, L"CLSID\\" + clsid + L"\\InprocServer32", nullptr);
+}
+
+bool PackagedRowsDuplicate(std::wstring_view packaged_server,
+                           const std::vector<CtxItemOut>& packaged_rows,
+                           std::wstring_view classic_server,
+                           const std::vector<CtxItemOut>& classic_rows) {
+    if (!IsAbsoluteServerPath(packaged_server) || !IsAbsoluteServerPath(classic_server) ||
+        !pulse::path::EqualInsensitive(packaged_server, classic_server)) return false;
+
+    std::vector<const CtxItemOut*> classic;
+    for (const auto& row : classic_rows)
+        if (!row.has_children && row.id != 0 && !row.text.empty())
+            classic.push_back(&row);
+    bool has_commands = false;
     for (const auto& row : packaged_rows) {
-        const std::wstring text = normalize(row);
-        if (text.empty()) continue;
-        ++rows;
-        if (std::find(classic.begin(), classic.end(), text) != classic.end()) ++duplicates;
+        if (row.has_children || row.id == 0 || row.text.empty()) continue;
+        const auto match = std::find_if(classic.begin(), classic.end(), [&](const CtxItemOut* other) {
+            return other->enabled == row.enabled && pulse::path::EqualInsensitive(other->text, row.text);
+        });
+        if (match == classic.end()) return false;
+        classic.erase(match);
+        has_commands = true;
     }
-    return rows > 0 && duplicates * 2 >= rows;
+    return has_commands;
 }
 
 HRESULT CreateExplorerCommandMenu(IExplorerCommand* command, IShellItemArray* items,

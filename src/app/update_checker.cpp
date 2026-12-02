@@ -273,12 +273,6 @@ std::wstring Utf8ToWide(std::string_view input) {
     return output;
 }
 
-// The kernel's build: a compatibility layer on pulse.exe would make
-// RtlGetVersion report an old one and the manifest offer the wrong package.
-uint32_t CurrentWindowsBuild() {
-    return os::TrueWindowsBuild();
-}
-
 UpdateResult CheckConfiguredManifest(const std::atomic<bool>& cancelled, uint64_t operation_id) {
     UpdateResult result;
 #if PULSE_UPDATE_ENABLED
@@ -294,9 +288,9 @@ UpdateResult CheckConfiguredManifest(const std::atomic<bool>& cancelled, uint64_
         return result;
     }
     diagnostics::runtime::Event("update_manifest_received", {{"operation", operation_id}, {"bytes", document.size()}});
+    // Use the kernel build so a compatibility layer cannot select the wrong package.
     auto validated = ValidateUpdateManifest(document, PULSE_UPDATE_PUBLIC_KEY_HEX,
-                                  PULSE_VERSION_STRING_A,
-                                  CurrentWindowsBuild());
+                                            PULSE_VERSION_STRING_A, os::TrueWindowsBuild());
     diagnostics::runtime::Event("update_manifest_validated", {{"operation", operation_id},
         {"error", static_cast<uint64_t>(validated.error)}});
     return validated;

@@ -1,6 +1,10 @@
 # 发布和自动更新
 
-源码与发布页：<https://github.com/jimmgreen/pulse>。
+源码与发布页：<https://github.com/Autumn-one/autumndir>。
+
+本仓库从 `0.0.1` 开始独立发版。正式版默认启用软件更新，使用本仓库的 Release 和独立签名公钥。旧源或停用更新的安装需要先从本仓库手动安装一次，之后会检查此仓库的后续版本。
+
+本地开发可用 `-DPULSE_ENABLE_UPDATES=OFF` 构建停用更新的版本。如果复用切换前的 CMake 构建目录，设置 `-DPULSE_ENABLE_UPDATES=ON -DPULSE_UPDATE_MANIFEST_URL= -DPULSE_UPDATE_PUBLIC_KEY_HEX=` 即可使用本仓库的默认配置。
 
 从 1.0.3 开始，客户端启动约 15 秒后检查更新，持续运行时每 6 小时再检查一次。检查在后台进行；有新版本时显示可点击的提示，同一运行会话不会重复提示同一个版本。
 
@@ -18,16 +22,16 @@ AI 增强包（`Pulse.AI.exe`，让 Claude 等支持 MCP 的 AI 应用连接 Pul
 
 ## 发布新版本
 
-1. 修改 `version.txt`，例如改为 `1.0.4`。
-2. 在 `docs/releases/1.0.4.md` 写本次更新内容。
+1. 修改 `version.txt`，例如改为 `0.0.2`。
+2. 在 `docs/releases/0.0.2.md` 写本次更新内容。
 3. 提交、推送代码，再推送同名版本标签：
 
 ```powershell
-git add version.txt docs/releases/1.0.4.md
-git commit -m "release: prepare 1.0.4"
+git add version.txt docs/releases/0.0.2.md
+git commit -m "release: prepare 0.0.2"
 git push origin main
-git tag v1.0.4
-git push origin v1.0.4
+git tag v0.0.2
+git push origin v0.0.2
 ```
 
 GitHub Actions 的 **Build and publish Pulse** 工作流会构建、测试并打包两种版本。两者全部通过后，才发布 Release 并设为最新版本。单纯提交源码或上传 Actions 构建产物不会触发客户端更新。
@@ -49,7 +53,7 @@ Release 正文自动提供上述系统说明与下载入口。不要重复覆盖
 
 只对不含凭据或查询参数的 GitHub Release 文件地址启用公共加速，其他自定义更新域名仍直接访问。ghproxy.net 和 gh-proxy.com 是第三方公共服务，可用性由其运营方决定；未来官方对象存储/CDN 可通过现有清单地址配置接入。
 
-清单采用 ECDSA P-256 签名，客户端内置的公钥位于 `cmake/update-public-key.txt`。签名覆盖版本号、最低系统版本、下载地址和安装包 SHA-256。客户端拒绝未通过签名、校验和不匹配、旧版本或不适用的系统版本；下载只允许 HTTPS，支持 GitHub 的 HTTPS 重定向。
+清单采用 ECDSA P-256 签名，客户端内置的公钥位于 `cmake/update-public-key.txt`，发布仓库位于 `cmake/release-repository.txt`。签名覆盖版本号、最低系统版本、下载地址和安装包 SHA-256。客户端拒绝签名未通过、校验和不匹配、旧版本或不适用的系统版本。下载使用 HTTPS，支持 GitHub 的 HTTPS 重定向。
 
 签名私钥保存在仓库的 Actions Secret `PULSE_UPDATE_PRIVATE_KEY` 中，备份应保存在仓库之外，不进入 Git。后续发布沿用此密钥和公钥，避免已安装客户端无法验证新版。
 

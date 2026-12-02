@@ -34,12 +34,15 @@ int main() {
     first.action = QuickPreviewAction::Delete;
     first.shift = true;
     first.folder_child = true;
+    first.batch_paths = {child.path, L"C:\\fixtures\\parent\\second.txt"};
     const auto token = commands.Push(first);
     first.target.path = L"C:\\different-selection";
+    first.batch_paths.clear();
     const auto second = commands.Push(first);
     QuickPreviewCommand received;
-    check(commands.Take(token, received) && received.target.path == child.path && received.shift && received.folder_child,
-          "queued operation captures immutable path, modifier and origin");
+    check(commands.Take(token, received) && received.target.path == child.path && received.shift && received.folder_child &&
+          received.batch_paths == std::vector<std::wstring>{child.path, L"C:\\fixtures\\parent\\second.txt"},
+          "queued operation captures immutable paths, modifier and origin");
     check(!commands.Take(token, received), "a command can only be consumed once");
     commands.Clear();
     const auto third = commands.Push(first);

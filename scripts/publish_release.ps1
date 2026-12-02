@@ -4,7 +4,10 @@ Set-Location (Split-Path -Parent $PSScriptRoot)
 $version = (Get-Content version.txt -Raw).Trim()
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version' }
 $tag = "v$version"
-$repository = 'jimmgreen/pulse'
+$repository = (Get-Content -LiteralPath 'cmake/release-repository.txt' -Raw).Trim()
+if ($env:GITHUB_REPOSITORY -and $env:GITHUB_REPOSITORY -ne $repository) {
+    throw "This release is configured for $repository"
+}
 $base = "https://github.com/$repository/releases/download/$tag"
 $normal = "PulseSetup-$version.exe"
 $win81 = "PulseSetup-$version-win81.exe"
@@ -76,9 +79,9 @@ $changes
 
 ## 客户端更新
 
-Pulse 启动后会自动检查新版。从 1.0.51 起，点击更新提示或「设置 → 关于与诊断 → 更新并重启」即可自动下载、校验，等待任务完成后保存工作现场、静默安装并恢复原标签。Windows 必要的管理员确认仍需由你确认；旧版客户端升级到本版时仍使用旧版更新入口。
+Pulse 会从 $repository 检查后续版本，普通版和 Windows 8.1 版各有对应的更新清单。点击更新提示或「设置 → 关于与诊断 → 更新并重启」即可下载并校验安装包，等待任务完成后保存工作现场、安装并恢复标签。Windows 的管理员确认仍由用户完成。
 
-使用 1.0.2 或更早版本的用户，请先从上方链接手动安装一次。自 1.0.3 起，普通版和 Windows 8.1 版分别接收适用的更新。
+从旧发布源迁移时，请从上方链接手动安装一次。
 
 Assets 中的 update-manifest*.json 是客户端使用的更新清单，content-*.lzms 是内容搜索增强包（Pulse 在首次使用内容搜索或重复文件查找时自动下载并校验），ai-*.lzms 是 AI 增强包（在「设置 → 增强包」安装后，Claude 等支持 MCP 的 AI 应用可以连接 Pulse），均无需手动下载。
 

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "FluentTokens.h"
+#include "picker_marquee.h"
 
 namespace pulse::ui {
 
@@ -46,16 +47,18 @@ public:
     // The thumbnail size slider drags through the same calls.
     void EndScrollbarDrag() noexcept { scrollbar_drag_ = false; slider_drag_ = false; }
     bool DraggingScrollbar() const noexcept { return scrollbar_drag_ || slider_drag_; }
-    bool Click(float x, float y);
-    // Select the hit row without expanding it; blank space clears selection.
+    bool Click(float x, float y, bool ctrl, bool shift, bool allow_drag_out);
+    // Context clicks preserve a selected group and never expand a folder.
     bool SelectAt(float x, float y);
+    bool IsSingleSelectionAt(float x, float y) const;
     bool SelectedIsDirectory() const;
     bool Hover(float x, float y);
     bool Leave();
     bool Key(UINT vk);
     bool SetFilter(const std::wstring& query);
-    bool Contains(float x, float y) const noexcept;
-    bool HasSelection() const noexcept { return selected_ >= 0; }
+    bool HasSelection() const noexcept { return !selected_nodes_.empty(); }
+    size_t SelectionCount() const noexcept { return selected_nodes_.size(); }
+    void SelectAll();
     std::wstring StateNote() const;
     // Footer facts: "ZIP archive", "7 files", "unpacked 29.1 KB", size;
     // folders: files, folders, total.
@@ -65,8 +68,15 @@ public:
     uint32_t FilterHits() const noexcept { return filter_hits_; }
     // Quick Look folder contents (payload format DIR, folder_listing.h).
     bool IsFolderListing() const noexcept { return parsed_ && folder_; }
-    // Selected row as a path relative to the listed folder; empty if none.
+    // The single selected entry, relative to the folder or archive.
     std::wstring SelectedPath() const;
+    struct SelectedEntry {
+        std::wstring path;
+        uint64_t size = 0;
+        bool directory = false;
+        bool inside_selected_directory = false;
+    };
+    std::vector<SelectedEntry> SelectedEntries() const;
 
     // Thumbnail view: one folder's items as tiles, entered with a click and
     // left with the back button or Backspace, instead of the tree. The
@@ -104,13 +114,13 @@ public:
     // The sort button was clicked: the host shows its menu under `anchor`.
     bool TakeSortMenuRequest(D2D1_RECT_F* anchor);
 
-    // Mouse release after Click: a pressed folder opens (thumbnails) or
-    // toggles (tree) only now, so it can be dragged out instead.
+    bool HasPress() const noexcept { return pending_node_ >= 0 || marquee_.pending || marquee_.active; }
+    bool DragOutPending() const noexcept { return pending_node_ >= 0 && !marquee_.pending && !marquee_.active; }
+    bool MarqueeActive() const noexcept { return marquee_.active; }
+    bool MoveMarquee(float x, float y, float slop_x, float slop_y);
+    bool ScrollMarquee();
     bool Release(float x, float y);
-    void CancelPress() noexcept { pending_ = -1; }
-    // The selected entry for a drag-out: its path inside the archive and its
-    // unpacked bytes (a folder counts everything below it).
-    bool DragItem(std::wstring* member, uint64_t* bytes) const;
+    void CancelPress();
     // Where a drop at (x, y) adds files: the folder under the point, else the
     // folder the thumbnails show, else the root (""). Sets the drop highlight.
     std::wstring DropFolderAt(float x, float y);
@@ -163,6 +173,13 @@ private:
                   bool large);
     void DrawChip(ID2D1DeviceContext* dc, const Node& node, float x, float cy);
     int RowAt(float x, float y) const;
+    D2D1_RECT_F ItemBounds(int row) const noexcept;
+    bool IsSelected(int row) const noexcept;
+    void ClearSelection();
+    void SelectOnly(int row);
+    void SelectClick(int row, bool ctrl, bool shift);
+    void UpdateMarqueeSelection();
+    void DrawMarquee(ID2D1DeviceContext* dc, const Theme& theme);
     // Thumbnail view.
     std::wstring NodePath(int index) const;
     float DrawViewToggle(ID2D1DeviceContext* dc, float left, float cy, const Theme& theme);
@@ -230,7 +247,10 @@ private:
     float scrollbar_press_ = 0.0f;
     float scrollbar_start_ = 0.0f;
     int hover_ = -1;       // index into visible_
-    int selected_ = -1;    // index into visible_
+    std::unordered_set<int> selected_nodes_;
+    int focus_row_ = -1;   // index into visible_
+    int anchor_node_ = -1;
+    PickerMarquee marquee_;
     D2D1_RECT_F tree_rect_{};
     D2D1_RECT_F view_rect_{};
     bool large_ = false;
@@ -248,7 +268,8 @@ private:
     bool slider_drag_ = false;
     bool slider_hover_ = false;
     int drop_hover_ = -1;           // visible row a drop would go into
-    int pending_ = -1;              // folder pressed: opens / toggles on release
+    int pending_node_ = -1;
+    bool press_shift_ = false;
     bool sort_menu_request_ = false;
 
     // Device resources

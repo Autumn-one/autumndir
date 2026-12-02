@@ -366,15 +366,24 @@ void HandleQuickPreviewCommand(AppState& s, ui::QuickPreviewWindow& preview,
         action == ui::QuickPreviewAction::Rename || action == ui::QuickPreviewAction::Delete)) return;
 
     if (command.folder_child) {
+        const auto paths = [&] {
+            return command.batch_paths.empty() ? std::vector<std::wstring>{target.path} : command.batch_paths;
+        };
         switch (action) {
         case ui::QuickPreviewAction::Open: OpenPath(s, target.path); break;
         case ui::QuickPreviewAction::Copy:
         case ui::QuickPreviewAction::Cut:
-            CollectPathsToTray(s, {target.path}, action == ui::QuickPreviewAction::Cut);
+            CollectPathsToTray(s, paths(), action == ui::QuickPreviewAction::Cut);
             break;
-        case ui::QuickPreviewAction::CopyPath:
-            ops::WriteClipboardText(ClipboardPath(target.path));
+        case ui::QuickPreviewAction::CopyPath: {
+            std::wstring text;
+            for (const auto& path : paths()) {
+                if (!text.empty()) text += L"\r\n";
+                text += ClipboardPath(path);
+            }
+            ops::WriteClipboardText(text);
             break;
+        }
         case ui::QuickPreviewAction::ToggleStar:
             ToggleStarred(s, target.path, target.attrs & FILE_ATTRIBUTE_DIRECTORY
                 ? app::PlaceItemKind::Folder : app::PlaceItemKind::File);
@@ -384,7 +393,7 @@ void HandleQuickPreviewCommand(AppState& s, ui::QuickPreviewWindow& preview,
             break;
         case ui::QuickPreviewAction::Properties: s.ops.ShowProperties(target.path); break;
         case ui::QuickPreviewAction::Delete:
-            DeletePaths(s, {target.path}, command.shift);
+            DeletePaths(s, paths(), command.shift);
             break;
         case ui::QuickPreviewAction::Rename: {
             // Reuse the existing inline editor in the item's containing folder.

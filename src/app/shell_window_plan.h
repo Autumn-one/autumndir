@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace pulse::app {
@@ -62,11 +63,14 @@ struct ExplorerWindowProbe {
     unsigned age_ms = 0;          // since the window registered
     unsigned view_age_ms = 0;     // since its view first reported a folder
     bool view_ready = false;      // its folder view exists and reports a folder
-    bool supported = false;       // a file system folder or This PC
+    bool supported = false;       // a file system folder, This PC, or an unselected Home view
     size_t selected = 0;          // items selected in it
     bool selection_read = false;
     unsigned stable_age_ms = 0;   // same readable folder + selection in consecutive observations
+    bool home_view = false;
 };
+
+bool IsExplorerHomeLocation(std::wstring_view parsing_name) noexcept;
 
 // IShellWindows::Item explicitly returns S_FALSE/null for a missing entry.
 // https://learn.microsoft.com/en-us/windows/win32/api/exdisp/nf-exdisp-ishellwindows-item
@@ -85,6 +89,7 @@ constexpr unsigned kExplorerViewTimeoutMs = 4000;     // admission observation b
 // window; empty selections use one short grace window for late selection.
 constexpr unsigned kExplorerSelectionGraceMs = 100;
 constexpr unsigned kExplorerLateSelectionMs = 100;
+constexpr unsigned kExplorerHomeGraceMs = 800;       // Home may precede the requested folder
 // Changes within this interval may be a late programmatic selection; they
 // still require a new presentation acknowledgement before any source close.
 constexpr unsigned kExplorerProgrammaticSelectionMs = 1500;

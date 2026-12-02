@@ -622,7 +622,9 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
         case ui::PackAction::UseCustom: refresh=s.settings.ToggleCustomFfmpeg();break;
         case ui::PackAction::UseDetected: refresh=s.settings.UseDetectedFfmpeg();break;
         case ui::PackAction::RemoveOnUninstall: s.settings.ToggleRemovePacksOnUninstall();break;
-        case ui::PackAction::AutoUpdate: s.settings.ToggleAutoUpdatePacks();break;
+        case ui::PackAction::AutoUpdate:
+            if(app::UpdateChecker::Enabled()) s.settings.ToggleAutoUpdatePacks();
+            break;
         case ui::PackAction::UpdateAll: {
             const auto state=s.settings.Packs();   // a copy: each update refreshes it
             if(!state.update_version.empty()) refresh|=s.settings.UpdatePack(packs::PackId::Media,s.hwnd);

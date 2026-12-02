@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cwctype>
+#include <limits>
 
 #pragma comment(lib, "uxtheme.lib")
 
@@ -90,6 +91,7 @@ constexpr UINT_PTR kZoomCloseTimer = 72;
 constexpr UINT_PTR kNavSlideTimer = 74;  // short tonal transition between items
 constexpr UINT_PTR kSizeProbeTimer = 76;
 constexpr UINT_PTR kFitTimer = 75;       // 适应内容 once the first frame tells the size
+constexpr UINT_PTR kArchiveMarqueeTimer = 78;
 constexpr double kZoomOpenSeconds = 0.22;
 constexpr double kZoomCloseSeconds = 0.15;
 constexpr float kMaxDecodedZoom = 4.0f;
@@ -202,6 +204,15 @@ bool IsArchivePictureName(const std::wstring& name) {
 }
 
 QuickPreviewArchiveBridge g_archive_bridge;  // UI thread
+
+void CopyArchivePaths(const std::vector<ArchivePreview::SelectedEntry>& entries) {
+    std::wstring text;
+    for (const auto& entry : entries) {
+        if (!text.empty()) text += L"\r\n";
+        text += entry.path;
+    }
+    if (!text.empty()) pulse::ops::WriteClipboardText(text);
+}
 std::vector<QuickPreviewWindow*> g_live_previews;  // UI thread: created, not yet destroyed
 
 } // namespace
@@ -267,30 +278,64 @@ void QuickPreviewWindow::ShowArchiveSortMenu(const D2D1_RECT_F& anchor) {
     if (changed) InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
-// After ArchivePreview::Click: the sort button's menu, or arm a drag-out.
-void QuickPreviewWindow::AfterArchiveClick() {
+void QuickPreviewWindow::ArchiveMouseDown(POINT point, WPARAM keys) {
+    const float x = static_cast<float>(point.x), y = static_cast<float>(point.y);
+    FinishArchivePress();
+    if (archive_.ScrollbarMouseDown(x, y)) {
+        if (archive_.DraggingScrollbar()) SetCapture(hwnd_);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    if (!archive_.Click(x, y, (keys & MK_CONTROL) != 0, (keys & MK_SHIFT) != 0,
+                        g_archive_bridge.stage != nullptr)) return;
+    InvalidateRect(hwnd_, nullptr, FALSE);
     D2D1_RECT_F anchor{};
     if (archive_.TakeSortMenuRequest(&anchor)) {
-        archive_press_ = false;
-        InvalidateRect(hwnd_, nullptr, FALSE);
         ShowArchiveSortMenu(anchor);
         return;
     }
-    archive_press_ = g_archive_bridge.stage && !archive_.IsFolderListing() && archive_.DragItem(nullptr, nullptr);
-    if (archive_press_) GetCursorPos(&archive_press_at_);
+    if (!archive_.HasPress()) return;
+    archive_list_focused_ = true;
+    SetFocus(hwnd_);
+    archive_press_at_ = point;
+    const UINT dpi = static_cast<UINT>(std::lround(scale_ * 96.0f));
+    archive_drag_slop_ = {(std::max)(1, compat::SystemMetricsForDpi(SM_CXDRAG, dpi)),
+                          (std::max)(1, compat::SystemMetricsForDpi(SM_CYDRAG, dpi))};
+    archive_press_ = true;
+    SetCapture(hwnd_);
+    if (GetCapture() != hwnd_) FinishArchivePress();
 }
 
-// Dragging an entry out of the archive extracts it (the app stages it first,
-// as dragging out of an archive folder tab does) and drags the result.
-void QuickPreviewWindow::StartArchiveDragOut() {
+void QuickPreviewWindow::FinishArchivePress(const POINT* release) {
+    if (!archive_press_) return;
     archive_press_ = false;
-    std::wstring member;
+    KillTimer(hwnd_, kArchiveMarqueeTimer);
+    if (release) {
+        const float x = static_cast<float>(release->x), y = static_cast<float>(release->y);
+        archive_.MoveMarquee(x, y, static_cast<float>(archive_drag_slop_.cx), static_cast<float>(archive_drag_slop_.cy));
+        archive_.Release(x, y);
+    } else {
+        archive_.CancelPress();
+    }
+    if (GetCapture() == hwnd_) ReleaseCapture();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+// Stage the topmost selected entries before starting the native file drag.
+void QuickPreviewWindow::StartArchiveDragOut() {
+    FinishArchivePress();
+    if (!g_archive_bridge.stage || item_.path.empty()) return;
+    std::vector<std::wstring> members;
     uint64_t bytes = 0;
-    if (!g_archive_bridge.stage || item_.path.empty() || !archive_.DragItem(&member, &bytes)) return;
-    archive_.CancelPress();
+    for (auto& entry : archive_.SelectedEntries()) {
+        if (entry.inside_selected_directory) continue;
+        members.push_back(std::move(entry.path));
+        bytes += (std::min)(entry.size, (std::numeric_limits<uint64_t>::max)() - bytes);
+    }
+    if (members.empty()) return;
     const uint64_t generation = generation_;
     const std::wstring archive = item_.path;
-    std::vector<std::wstring> paths = g_archive_bridge.stage(message_owner_, archive, {member}, bytes);
+    std::vector<std::wstring> paths = g_archive_bridge.stage(message_owner_, archive, members, bytes);
     if (paths.empty() || generation != generation_ || !hwnd_ || (GetKeyState(VK_LBUTTON) & 0x8000) == 0) return;
     archive_dragging_ = true;
     DoFileDragDrop(paths, DROPEFFECT_COPY, {}, std::wstring{}, dark_);
@@ -420,6 +465,7 @@ void QuickPreviewWindow::ResetTextState() {
 }
 
 void QuickPreviewWindow::ResetView() {
+    FinishArchivePress();
     native_preview_.Reset();
     if (hwnd_) KillTimer(hwnd_, kPreviewDeadlineTimer);
     preview_deadline_ = 0;
@@ -438,6 +484,7 @@ void QuickPreviewWindow::ResetView() {
     source_w_ = source_h_ = 0;
     native_kind_ = NativeKind::None;
     archive_.Clear();
+    archive_list_focused_ = false;
     markdown_.Clear();
     table_.Clear();
     tree_.Clear();
@@ -819,6 +866,7 @@ void QuickPreviewWindow::Resize() {
     // A playback tick redraws the chrome; it must not discard and recreate the
     // presentation buffers when the window has not actually changed size.
     if (width != compositor_.Width() || height != compositor_.Height()) {
+        FinishArchivePress();
         EndPreviewScrollbarDrags();
         compositor_.Resize(width, height);
     }
@@ -1230,21 +1278,47 @@ QuickPreviewItem QuickPreviewWindow::ActionTarget() const {
 }
 
 void QuickPreviewWindow::PostAction(QuickPreviewAction action, const QuickPreviewItem* target) {
-    if (!message_owner_ || !command_message_ || action == QuickPreviewAction::None) return;
-    // An explicit target (header button, menus) is acted on as given.
-    if (!target && native_kind_ == NativeKind::Archive &&
-        !CanApplyPreviewFileAction(archive_.IsFolderListing(), archive_.HasSelection())) {
-        if (action == QuickPreviewAction::CopyPath || action == QuickPreviewAction::Copy)
-            pulse::ops::WriteClipboardText(archive_.SelectedPath());
-        return;
+    if (!target && native_kind_ == NativeKind::Archive && archive_.HasSelection()) {
+        if (!archive_.IsFolderListing()) {
+            if (action == QuickPreviewAction::CopyPath || action == QuickPreviewAction::Copy)
+                CopyArchivePaths(archive_.SelectedEntries());
+            return;
+        }
+        if (archive_.SelectionCount() > 1) {
+            if (IsBatchPreviewAction(action)) PostFolderBatchAction(action, archive_.SelectedEntries());
+            return;
+        }
     }
     QuickPreviewCommand command;
     command.action = action;
     command.target = target ? *target : ActionTarget();
+    command.folder_child = command.target.path != item_.path;
+    PostCommand(std::move(command));
+}
+
+void QuickPreviewWindow::PostFolderBatchAction(QuickPreviewAction action,
+                                              const std::vector<ArchivePreview::SelectedEntry>& entries) {
+    if (!IsBatchPreviewAction(action)) return;
+    QuickPreviewCommand command;
+    command.action = action;
+    command.target = item_;
+    command.folder_child = true;
+    command.batch_paths.reserve(entries.size());
+    for (const auto& entry : entries) {
+        if (entry.inside_selected_directory && action != QuickPreviewAction::CopyPath) continue;
+        auto child = FolderPreviewTarget(item_, entry.path, entry.directory);
+        if (child.path.empty() || child.path == item_.path) return;
+        command.batch_paths.push_back(std::move(child.path));
+    }
+    if (!command.batch_paths.empty()) PostCommand(std::move(command));
+}
+
+void QuickPreviewWindow::PostCommand(QuickPreviewCommand command) {
+    const auto action = command.action;
+    if (!message_owner_ || !command_message_ || action == QuickPreviewAction::None) return;
     const bool lifecycle_action = action == QuickPreviewAction::PinDetach ||
                                   action == QuickPreviewAction::DetachedClosed;
     if (!lifecycle_action && command.target.path.empty()) return;
-    command.folder_child = command.target.path != item_.path;
     command.shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
     const UINT_PTR token = commands_.Push(std::move(command));
     if (!token) return;
@@ -2013,12 +2087,15 @@ void QuickPreviewWindow::ShowContextMenu(POINT screen) {
     using pulse::l10n::StringId;
     const bool text_kind = native_kind_ == NativeKind::Text || native_kind_ == NativeKind::Hex ||
                            native_kind_ == NativeKind::Markdown || native_kind_ == NativeKind::Table;
-    const QuickPreviewItem target = ActionTarget();
+    const bool listing = native_kind_ == NativeKind::Archive;
+    const bool multiple = listing && archive_.SelectionCount() > 1;
+    const QuickPreviewItem target = multiple ? item_ : ActionTarget();
     const uint64_t menu_generation = generation_;
     const bool child = target.path != item_.path;
-    const bool archive_entry = native_kind_ == NativeKind::Archive &&
+    const bool archive_entry = listing &&
         !CanApplyPreviewFileAction(archive_.IsFolderListing(), archive_.HasSelection());
-    const auto archive_path = archive_entry ? archive_.SelectedPath() : std::wstring{};
+    const auto selected_entries = archive_entry || multiple ? archive_.SelectedEntries()
+        : std::vector<ArchivePreview::SelectedEntry>{};
     const bool file_verbs = !archive_entry && message_owner_ && command_message_ != 0 && !target.path.empty();
     std::vector<FluentMenuItem> items;
     const auto add = [&](int command, StringId label, const wchar_t* glyph,
@@ -2076,21 +2153,23 @@ void QuickPreviewWindow::ShowContextMenu(POINT screen) {
     }
     if (file_verbs) {
         const bool writable = !target.read_only;
-        add(file_cmd(QuickPreviewAction::Open), StringId::Open, kOpenGlyph, L"Enter");
+        if (!multiple) add(file_cmd(QuickPreviewAction::Open), StringId::Open, kOpenGlyph, L"Enter");
         if (!text_kind)
             add(file_cmd(QuickPreviewAction::Copy), StringId::Copy, kCopyGlyph, L"Ctrl+C");
         add(file_cmd(QuickPreviewAction::Cut), StringId::Cut, kCutGlyph, L"Ctrl+X", writable);
         add(file_cmd(QuickPreviewAction::CopyPath), StringId::CopyPath, kLinkGlyph,
             L"Ctrl+Shift+C", true, true);
-        add(file_cmd(QuickPreviewAction::ToggleStar),
-            target.starred ? StringId::Unstar : StringId::Star,
-            target.starred ? kStarFilledGlyph : kStarGlyph, L"", true, true);
-        if (child) items.back().text = pulse::l10n::Get(pulse::l10n::StringId::ToggleStar).c_str();
-        add(file_cmd(QuickPreviewAction::Rename), StringId::Rename, kRenameGlyph, L"F2", writable);
+        if (!multiple) {
+            add(file_cmd(QuickPreviewAction::ToggleStar),
+                target.starred ? StringId::Unstar : StringId::Star,
+                target.starred ? kStarFilledGlyph : kStarGlyph, L"", true, true);
+            if (child) items.back().text = pulse::l10n::Get(pulse::l10n::StringId::ToggleStar).c_str();
+            add(file_cmd(QuickPreviewAction::Rename), StringId::Rename, kRenameGlyph, L"F2", writable);
+        }
         add(file_cmd(QuickPreviewAction::Delete), StringId::Delete, kDeleteGlyph, L"Delete",
             writable, true);
-        add(file_cmd(QuickPreviewAction::Properties), StringId::Properties, kPropertiesGlyph,
-            L"Alt+Enter");
+        if (!multiple) add(file_cmd(QuickPreviewAction::Properties), StringId::Properties, kPropertiesGlyph,
+                           L"Alt+Enter");
     }
     if (!embedded_) {
         if (!items.empty()) items.back().separator_after = true;
@@ -2128,7 +2207,8 @@ void QuickPreviewWindow::ShowContextMenu(POINT screen) {
     else if (cmd == kWindowCmdImmersive) ToggleImmersive();
     else if (cmd == kWindowCmdFilmstrip) ToggleFilmstrip();
     else if (cmd == kTextCmdCopy) CopyTextSelection(true);
-    else if (cmd == kArchiveCmdCopyPath) pulse::ops::WriteClipboardText(archive_path);
+    else if (cmd == kArchiveCmdCopyPath && menu_generation == generation_ && visible())
+        CopyArchivePaths(selected_entries);
     else if (cmd == kTextCmdSelectAll) SelectAllText();
     else if (cmd == kTextCmdFind) OpenFind();
     else if (cmd == kTextCmdLineNumbers) {
@@ -2138,8 +2218,11 @@ void QuickPreviewWindow::ShowContextMenu(POINT screen) {
         text_layout_.reset();
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
-    else if (cmd >= kFileCmdBase && menu_generation == generation_ && visible())
-        PostAction(static_cast<QuickPreviewAction>(cmd - kFileCmdBase), &target);
+    else if (cmd >= kFileCmdBase && menu_generation == generation_ && visible()) {
+        const auto action = static_cast<QuickPreviewAction>(cmd - kFileCmdBase);
+        if (multiple) PostFolderBatchAction(action, selected_entries);
+        else PostAction(action, &target);
+    }
 }
 
 void QuickPreviewWindow::UpdateFindMatches() {
@@ -2564,6 +2647,7 @@ void QuickPreviewWindow::SetTextFooter(bool hex, uint32_t bytes_read, bool trunc
 // Enter / double-click on a row of a folder listing opens that item.
 bool QuickPreviewWindow::OpenListingSelection() {
     if (!message_owner_ || !archive_.IsFolderListing()) return false;
+    if (archive_.SelectionCount() > 1) return true;
     const std::wstring relative = archive_.SelectedPath();
     if (relative.empty()) return false;
     if (command_message_) {
@@ -3093,6 +3177,7 @@ void QuickPreviewWindow::Render() {
         } else if (result == PreviewDrawResult::Archive &&
                    archive_.SetPayload(shared_payload, PreviewCardName(item_), item_.size)) {
             native_kind_ = NativeKind::Archive;
+            if (archive_press_ && !archive_.HasPress()) FinishArchivePress();
             archive_.Draw(dc, &compositor_, content, CurrentTheme(), scale_, true);
             SetFooterParts(archive_.StatusParts());
             footer_hint_ = archive_.Hint();
@@ -3566,7 +3651,11 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
                    std::pow(1.15f, steps));
         } else if (native_kind_ == NativeKind::Archive) {
             // Ctrl+wheel sizes the thumbnails, as in the main list.
-            if ((GET_KEYSTATE_WPARAM(wparam) & MK_CONTROL) != 0) {
+            if (archive_press_) {
+                if (archive_.MarqueeActive() && archive_.Scroll(steps))
+                    archive_.MoveMarquee(static_cast<float>(cursor.x), static_cast<float>(cursor.y),
+                                         static_cast<float>(archive_drag_slop_.cx), static_cast<float>(archive_drag_slop_.cy));
+            } else if ((GET_KEYSTATE_WPARAM(wparam) & MK_CONTROL) != 0) {
                 if (archive_.GridMode()) archive_.Zoom(steps);
             } else {
                 archive_.Scroll(steps);
@@ -3646,16 +3735,7 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         if (point.x < content.left || point.x >= content.right ||
             point.y < content.top || point.y >= content.bottom) return 0;
         if (native_kind_ == NativeKind::Archive) {
-            const float x = static_cast<float>(point.x), y = static_cast<float>(point.y);
-            if (archive_.ScrollbarMouseDown(x, y)) {
-                if (archive_.DraggingScrollbar()) SetCapture(hwnd_);
-                InvalidateRect(hwnd_, nullptr, FALSE);
-                return 0;
-            }
-            if (archive_.Click(x, y)) {
-                InvalidateRect(hwnd_, nullptr, FALSE);
-                AfterArchiveClick();
-            }
+            ArchiveMouseDown(point, wparam);
             return 0;
         }
         if (native_kind_ == NativeKind::Table) {
@@ -3774,24 +3854,15 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
             return 0;
         }
         if (native_kind_ == NativeKind::Archive) {
-            if (in_content && archive_.ScrollbarMouseDown(static_cast<float>(point.x), static_cast<float>(point.y))) {
-                if (archive_.DraggingScrollbar()) SetCapture(hwnd_);
-                InvalidateRect(hwnd_, nullptr, FALSE);
-                return 0;
-            }
-            // Folder listing: double-click opens the item in the main window.
-            if (archive_.IsFolderListing() && archive_.HasSelection() &&
-                archive_.Contains(static_cast<float>(point.x), static_cast<float>(point.y)) &&
+            if (!in_content) return 0;
+            const float x = static_cast<float>(point.x), y = static_cast<float>(point.y);
+            const bool modified = (wparam & (MK_CONTROL | MK_SHIFT)) != 0;
+            if (!modified && !archive_.OverScrollbar(x, y) && archive_.IsFolderListing() &&
+                archive_.IsSingleSelectionAt(x, y) &&
                 OpenListingSelection())
                 return 0;
-            // Thumbnails: the first click already opened the folder (or
-            // switched the view); a second one must not open the next level.
-            if (archive_.GridMode()) return 0;
-            // Second click of a fast pair keeps toggling like a single click.
-            if (archive_.Click(static_cast<float>(point.x), static_cast<float>(point.y))) {
-                InvalidateRect(hwnd_, nullptr, FALSE);
-                AfterArchiveClick();
-            }
+            // A plain grid click may have changed folders on the first release.
+            if (modified || !archive_.GridMode() || archive_.OverScrollbar(x, y)) ArchiveMouseDown(point, wparam);
             return 0;
         }
         if (native_kind_ == NativeKind::Pages) {
@@ -3829,6 +3900,23 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         POINT point{};
         ClientPoint(lparam, point);
         GalleryMouseMove(point);
+        if (archive_press_) {
+            if ((wparam & MK_LBUTTON) == 0 || !archive_.HasPress()) {
+                FinishArchivePress();
+            } else if (archive_.DragOutPending()) {
+                if (std::abs(point.x - archive_press_at_.x) >= archive_drag_slop_.cx ||
+                    std::abs(point.y - archive_press_at_.y) >= archive_drag_slop_.cy)
+                    StartArchiveDragOut();
+            } else {
+                const bool was_active = archive_.MarqueeActive();
+                if (archive_.MoveMarquee(static_cast<float>(point.x), static_cast<float>(point.y),
+                                         static_cast<float>(archive_drag_slop_.cx), static_cast<float>(archive_drag_slop_.cy))) {
+                    if (!was_active) SetTimer(hwnd_, kArchiveMarqueeTimer, 16, nullptr);
+                    InvalidateRect(hwnd_, nullptr, FALSE);
+                }
+            }
+            return 0;
+        }
         if (markdown_.DraggingScrollbar()) {
             if (!(wparam & MK_LBUTTON)) {
                 markdown_.EndScrollbarDrag();
@@ -3892,17 +3980,6 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         if (!mouse_tracking_) {
             TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, hwnd_, 0};
             mouse_tracking_ = TrackMouseEvent(&tracking) != FALSE;
-        }
-        if (archive_press_ && native_kind_ == NativeKind::Archive && (wparam & MK_LBUTTON) != 0) {
-            POINT now{};
-            GetCursorPos(&now);
-            if (std::abs(now.x - archive_press_at_.x) > GetSystemMetrics(SM_CXDRAG) ||
-                std::abs(now.y - archive_press_at_.y) > GetSystemMetrics(SM_CYDRAG)) {
-                StartArchiveDragOut();
-                return 0;
-            }
-        } else if (archive_press_ && (wparam & MK_LBUTTON) == 0) {
-            archive_press_ = false;
         }
         if (native_kind_ == NativeKind::Archive && !panning_ && !selecting_ &&
             archive_.Hover(static_cast<float>(point.x), static_cast<float>(point.y)))
@@ -4005,6 +4082,12 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
     case WM_LBUTTONUP:
     case WM_CAPTURECHANGED:
     case WM_CANCELMODE:
+        if (archive_press_) {
+            POINT point{};
+            const bool release = message == WM_LBUTTONUP && ClientPoint(lparam, point);
+            FinishArchivePress(release ? &point : nullptr);
+            return 0;
+        }
         if (message == WM_LBUTTONUP && playback_drag_)
             SeekPlayback(static_cast<float>(GET_X_LPARAM(lparam)));
         if (message == WM_LBUTTONUP && playback_volume_drag_)
@@ -4013,17 +4096,6 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         EndPlaybackDrag(message == WM_LBUTTONUP);
         panning_ = false;
         selecting_ = false;
-        if (native_kind_ == NativeKind::Archive) {
-            // A pressed folder opens / toggles now that no drag started.
-            archive_press_ = false;
-            POINT up{};
-            if (message == WM_LBUTTONUP && !archive_.DraggingScrollbar() && ClientPoint(lparam, up)) {
-                if (archive_.Release(static_cast<float>(up.x), static_cast<float>(up.y)))
-                    InvalidateRect(hwnd_, nullptr, FALSE);
-            } else if (message != WM_LBUTTONUP) {
-                archive_.CancelPress();
-            }
-        }
         if (markdown_.DraggingScrollbar()) {
             if (message == WM_LBUTTONUP)
                 markdown_.ScrollbarMouseMove(static_cast<float>(GET_X_LPARAM(lparam)), static_cast<float>(GET_Y_LPARAM(lparam)));
@@ -4063,6 +4135,7 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         if ((message == WM_LBUTTONUP || message == WM_CANCELMODE) && GetCapture() == hwnd_) ReleaseCapture();
         return 0;
     case WM_RBUTTONUP: {
+        if (archive_press_) return 0;
         POINT point{};
         ClientPoint(lparam, point);
         if (find_open_ && FindBarHeight() > 0.0f) {
@@ -4096,6 +4169,7 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         return 0;
     }
     case WM_CONTEXTMENU: {
+        if (archive_press_) return 0;
         // Also reached from the preview-handler overlay (forwarded by post);
         // never keep a cross-thread sender waiting on the modal menu.
         if (InSendMessage()) ReplyMessage(0);
@@ -4121,6 +4195,11 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         return 0;
     }
     case WM_TIMER:
+        if (wparam == kArchiveMarqueeTimer) {
+            if (!archive_.HasPress()) FinishArchivePress();
+            else if (archive_.ScrollMarquee()) InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
+        }
         if (wparam == kGalleryTimer) {
             TickGallery();
             return 0;
@@ -4290,6 +4369,10 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         }
         return 0;
     case WM_KEYDOWN: {
+        if (archive_press_) {
+            if (wparam == VK_ESCAPE) FinishArchivePress();
+            return 0;
+        }
         if (embedded_ && !find_open_ && (wparam == VK_ESCAPE || wparam == VK_SPACE)) {
             if (wparam == VK_SPACE && HasPlayback()) {
                 if (!(lparam & (1LL << 30))) TogglePlayback();
@@ -4389,7 +4472,14 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
             pulse::ops::WriteClipboardText(tree_.CurrentPath());
             return 0;
         }
-        if (!find_open_ && command_message_) {
+        const bool archive_keys = native_kind_ == NativeKind::Archive && (!find_open_ || GetFocus() == hwnd_);
+        if (archive_keys && ctrl && wparam == 'A') {
+            archive_list_focused_ = true;
+            archive_.SelectAll();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
+        }
+        if ((!find_open_ || archive_keys) && command_message_) {
             // File verbs on the previewed entry (same keys as the main list).
             QuickPreviewAction action = QuickPreviewAction::None;
             if (ctrl && shift && wparam == 'C') action = QuickPreviewAction::CopyPath;
@@ -4398,11 +4488,11 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
             else if (wparam == VK_DELETE) action = QuickPreviewAction::Delete;
             else if (wparam == VK_F2) action = QuickPreviewAction::Rename;
             if (action != QuickPreviewAction::None) {
-                PostAction(action);
+                if (!archive_keys || !archive_list_focused_ || archive_.HasSelection()) PostAction(action);
                 return 0;
             }
         }
-        if (native_kind_ == NativeKind::Archive && !find_open_) {
+        if (archive_keys) {
             // With a row selected, Left/Right fold the tree; otherwise they
             // keep stepping through files. Paging keys scroll the tree.
             const bool fold = (wparam == VK_LEFT || wparam == VK_RIGHT) && archive_.HasSelection();
@@ -4422,7 +4512,7 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
                 return 0;
             }
         }
-        if (native_kind_ == NativeKind::Archive && find_open_ && wparam == VK_RETURN)
+        if (native_kind_ == NativeKind::Archive && !archive_keys && wparam == VK_RETURN)
             return 0;
         if (native_kind_ == NativeKind::Table && !find_open_ &&
             table_.Key(static_cast<UINT>(wparam), shift, ctrl)) {
@@ -4502,7 +4592,7 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
                 return 0;
             }
         }
-        if (wparam == VK_RETURN && native_kind_ == NativeKind::Archive && !find_open_ &&
+        if (wparam == VK_RETURN && archive_keys &&
             OpenListingSelection())
             return 0;
         if (wparam == VK_RETURN && !find_open_ && message_owner_ && (command_message_ || open_message_)) {
@@ -4518,6 +4608,7 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         return 0;
     }
     case WM_SYSKEYDOWN:
+        if (archive_press_) return 0;
         if (wparam == VK_RETURN && (lparam & (1 << 29)) && !find_open_) {
             PostAction(QuickPreviewAction::Properties);  // Alt+Enter → properties
             return 0;
@@ -4553,6 +4644,7 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         Close();
         return 0;
     case WM_DESTROY:
+        FinishArchivePress();
         std::erase(g_live_previews, this);
         if (archive_drop_) {
             RevokeDragDrop(hwnd_);

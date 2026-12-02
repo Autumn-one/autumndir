@@ -1547,6 +1547,7 @@ void SendCtxItems(uint32_t session_id, const std::vector<CtxItemOut>& items,
         if (it.separator_after) item_flags |= CTX_ITEM_SEPARATOR_AFTER;
         if (it.has_children) item_flags |= CTX_ITEM_HAS_CHILDREN;
         if (it.child) item_flags |= CTX_ITEM_CHILD;
+        if (it.packaged) item_flags |= CTX_ITEM_PACKAGED;
         item_flags |= PackCtxItemDepth(it.depth);
         item_flags |= pulse::ipc::PackCtxItemMnemonic(it.mnemonic);
         w.PutU32(item_flags);
@@ -2178,10 +2179,6 @@ DWORD CtxSessionThreadImpl(LPVOID param, const CtxSessionApi& api = {}) {
             if (w && !worker_done(*w)) return false;
         return true;
     };
-    auto invokable_texts = [](const std::vector<CtxItemOut>& items, std::vector<std::wstring>& out) {
-        for (const auto& item : items)
-            if (!item.has_children && !item.text.empty()) out.push_back(item.text);
-    };
     // `statuses` gets every worker in menu order: the app keeps the previous
     // rows of the handlers that have not finished (C4b shard merge).
     // Logged once per session: where the native 发送到 and the slot's differ.
@@ -2242,10 +2239,6 @@ DWORD CtxSessionThreadImpl(LPVOID param, const CtxSessionApi& api = {}) {
                 native_send_to = w.get();
                 native_mapped = worker_wire_items(*w);
             }
-        std::vector<std::wstring> classic_rows;
-        for (const auto& w : workers)
-            if (w && worker_done(*w) && !w->desc.explorer_command)
-                invokable_texts(w->items, classic_rows);
         const uint32_t so_far = static_cast<uint32_t>(GetTickCount64() - handlers_started);
         statuses.clear();
         std::vector<CtxItemOut> out;
@@ -2257,10 +2250,13 @@ DWORD CtxSessionThreadImpl(LPVOID param, const CtxSessionApi& api = {}) {
             status.elapsed_ms = done ? w->elapsed_ms : so_far;
             if (done) {
                 status.flags |= pulse::ipc::CTX_HANDLER_DONE;
-                std::vector<std::wstring> rows;
-                if (w->desc.explorer_command) invokable_texts(w->items, rows);
-                if (w->desc.explorer_command &&
-                    pulse::shell::PackagedRowsDuplicate(rows, classic_rows)) {
+                const bool duplicate = w->desc.packaged &&
+                    std::any_of(workers.begin(), workers.end(), [&](const auto& other) {
+                        return other && !other->desc.explorer_command && worker_done(*other) &&
+                            pulse::shell::PackagedRowsDuplicate(w->desc.server_path, w->items,
+                                other->desc.server_path, other->items);
+                    });
+                if (duplicate) {
                     status.flags |= pulse::ipc::CTX_HANDLER_DUPLICATE;
                 } else {
                     const std::vector<CtxItemOut> mapped = worker_wire_items(*w);

@@ -25,8 +25,8 @@ struct CtxReconcileStats {
 };
 
 // Maps a freshly built display onto the rows on screen, so no row of an open
-// menu ever moves (右键菜单优化方案 §4.1 L3). Rows match by label (first
-// unused, case-insensitive): a match takes the fresh command, state and
+// menu ever moves (右键菜单优化方案 §4.1 L3). Rows match by handler and label
+// (first unused, case-insensitive label): a match takes the fresh command, state and
 // flyout; a shown row without one stays where it is, greyed. Fresh rows nobody
 // showed are appended, flat and with their own flyouts, as a last section
 // below everything shown: the menu only grows downwards, and the stored

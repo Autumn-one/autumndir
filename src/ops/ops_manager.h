@@ -399,6 +399,7 @@ struct ShellMenuItem {
     wchar_t mnemonic = 0;        // access key from the Explorer label, 0 = none
     common::MenuIconRef icon;    // the row's app icon, as Explorer shows it
     uint8_t depth = 0;          // preorder tree depth; legacy child rows default to 1
+    bool packaged = false;
 };
 
 // One handler of a context-menu answer, in menu order (ipc::CtxHandlerStatus).

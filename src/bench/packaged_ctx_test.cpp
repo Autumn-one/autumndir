@@ -3,14 +3,18 @@
 // lists the verbs installed on this machine and their titles; `--pipe` queries
 // real menus through pulse_shell.exe. Both are read-only: nothing is invoked.
 #include "../shell_host/packaged_ctx_handlers.h"
+#include "../shell_host/ctx_handlers.h"
+#include "../ipc/ctx_menu_util.h"
 #include "../ipc/shell_client.h"
 
 #include <shlobj.h>
 #include <shlwapi.h>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -736,17 +740,32 @@ void TestItemTypes(const std::wstring& dir, const std::wstring& file) {
     Check(PackagedVerbMatches(verb, background) && !PackagedVerbMatches(verb, txt), "verb matching");
 }
 
+CtxItemOut CommandRow(UINT id, std::wstring text, bool enabled = true) {
+    CtxItemOut row;
+    row.id = id;
+    row.enabled = enabled;
+    row.text = std::move(text);
+    return row;
+}
+
 void TestDuplicates() {
-    const std::vector<std::wstring> classic = { L"压缩为“win.zip”", L"压缩为“win.7z”",
-                                                L"新建压缩包 (Bandizip)(&B)...", L"发送到(N)" };
-    Check(PackagedRowsDuplicate({ L"压缩为“win.zip”", L"  压缩为“win.7z” ",
-                                  L"新建压缩包 (Bandizip)(B)...", L"用 Bandizip 打开..." }, classic),
-          "packaged twin of a classic handler is detected");
-    Check(!PackagedRowsDuplicate({ L"在记事本中编辑" }, classic), "unique packaged verb kept");
-    Check(!PackagedRowsDuplicate({ L"发送到(N)", L"A", L"B" }, classic),
-          "one shared generic row does not hide a packaged verb");
-    Check(!PackagedRowsDuplicate({}, classic) && !PackagedRowsDuplicate({ L"" }, classic),
-          "empty packaged rows are not duplicates");
+    const std::wstring server = L"C:\\Archive\\Menu.dll";
+    const std::vector classic = {CommandRow(1, L"Compress as ZIP"), CommandRow(2, L"Compress as 7z"),
+                                 CommandRow(3, L"Delete")};
+    const std::vector twin = {CommandRow(1, L"compress as zip"), CommandRow(2, L"Compress as 7z")};
+    Check(PackagedRowsDuplicate(server, twin, L"c:\\archive\\MENU.dll", classic),
+          "a classic handler in the same server covers all packaged commands");
+    Check(!PackagedRowsDuplicate(server, twin, L"C:\\Other\\Menu.dll", classic) &&
+          !PackagedRowsDuplicate(server, twin, {}, classic),
+          "identical labels from unrelated or unknown servers remain available");
+    const std::vector partial = {twin[0], twin[1], CommandRow(3, L"Open in archiver")};
+    Check(!PackagedRowsDuplicate(server, partial, server, classic),
+          "a packaged command survives when the rest of its menu already exists");
+    Check(!PackagedRowsDuplicate(server, {CommandRow(1, L"Delete", false)}, server, classic) &&
+          !PackagedRowsDuplicate(server, {twin[0], twin[0]}, server, classic),
+          "deduplication requires matching state and a classic row for each command");
+    Check(!PackagedRowsDuplicate(server, {}, server, classic),
+          "a handler with no packaged commands is not a duplicate");
 }
 
 void Live() {
@@ -811,14 +830,17 @@ struct PipeResult {
 // One real context-menu query through pulse_shell.exe (closed, never invoked).
 struct VisibleVerb {
     PackagedCtxVerb verb;
-    std::vector<std::wstring> rows;  // invokable titles from the in-process adapter
+    std::vector<CtxItemOut> rows;
 };
 
-void MenuRows(HMENU menu, std::vector<std::wstring>& rows) {
+void MenuRows(HMENU menu, std::vector<CtxItemOut>& rows, bool parent_enabled = true) {
     for (int i = 0; i < GetMenuItemCount(menu); ++i) {
-        if (HMENU sub = GetSubMenu(menu, i)) MenuRows(sub, rows);
-        else if (!(GetMenuState(menu, static_cast<UINT>(i), MF_BYPOSITION) & MF_SEPARATOR))
-            rows.push_back(ItemText(menu, i));
+        const UINT state = GetMenuState(menu, static_cast<UINT>(i), MF_BYPOSITION);
+        const bool enabled = parent_enabled && !(state & (MF_DISABLED | MF_GRAYED));
+        if (HMENU sub = GetSubMenu(menu, i)) MenuRows(sub, rows, enabled);
+        else if (!(state & MF_SEPARATOR))
+            rows.push_back(CommandRow(GetMenuItemID(menu, i),
+                pulse::ipc::CleanMenuText(ItemText(menu, i)), enabled));
     }
 }
 
@@ -840,17 +862,21 @@ void PipeQuery(PipeResult& result, const std::wstring& path, bool background,
                     item.has_children ? " >" : "", Utf8(item.clsid).c_str());
     std::string name = std::string("pipe: ") + where + " query completes";
     Check(arrived, name.c_str());
+    std::map<std::wstring, std::vector<CtxItemOut>> classic_handlers;
+    for (const auto& item : result.items)
+        if (!item.packaged && !item.clsid.empty() && !item.has_children)
+            classic_handlers[item.clsid].push_back(CommandRow(item.id, item.text, item.enabled));
     for (const auto& visible : expected) {
         bool found = false;
-        std::vector<std::wstring> classic_rows;
         for (const auto& item : result.items) {
-            bool packaged = false;
-            for (const auto& other : expected)
-                if (_wcsicmp(item.clsid.c_str(), other.verb.clsid_text.c_str()) == 0) packaged = true;
-            if (_wcsicmp(item.clsid.c_str(), visible.verb.clsid_text.c_str()) == 0) found = true;
-            if (!packaged && !item.has_children) classic_rows.push_back(item.text);
+            if (item.clsid != visible.verb.clsid_text) continue;
+            Check(item.packaged, "pipe includes packaged command provenance");
+            found = true;
         }
-        const bool twin = PackagedRowsDuplicate(visible.rows, classic_rows);
+        const bool twin = std::any_of(classic_handlers.begin(), classic_handlers.end(), [&](const auto& handler) {
+            return PackagedRowsDuplicate(visible.verb.server_path, visible.rows,
+                ContextMenuInprocServer(handler.first), handler.second);
+        });
         name = std::string("pipe: ") + where + (twin ? " folds classic twin " : " shows ") +
                Utf8(visible.verb.name);
         Check(found != twin, name.c_str());
