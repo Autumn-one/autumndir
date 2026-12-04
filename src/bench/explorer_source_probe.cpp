@@ -14,6 +14,7 @@
 #include <iterator>
 #include "../app/explorer_source_scope.h"
 #include "../app/explorer_source_observation.h"
+#include "../app/shell_browser_window.h"
 
 // Standalone source feasibility probe. No Pulse observer, injection, association
 // changes, Explorer termination, or automatic fallback to another desktop.
@@ -123,9 +124,19 @@ std::vector<Source> Sources(IShellWindows* windows, bool* complete = nullptr, st
         }
         if (item_hr != S_OK || !dispatch) { failed("Item_or_null_dispatch", item_hr); continue; }
         item_hr = dispatch.As(&source.browser);
+        // Pulse registers panes as IWebBrowserApp without exposing IWebBrowser2.
+        if (item_hr == E_NOINTERFACE) continue;
         if (FAILED(item_hr) || !source.browser) { failed("QueryInterface_IWebBrowser2", item_hr); continue; }
         item_hr = source.browser->get_HWND(&handle);
-        if (FAILED(item_hr) || !handle) { failed("get_HWND_or_null", item_hr); continue; }
+        if (FAILED(item_hr) || !handle) {
+            if (pulse::app::IsEmbeddedShellBrowser(*source.browser.Get())) {
+                if (diagnostics) *diagnostics += "ITEM_EMBEDDED_BROWSER\thresult=" + HResultText(item_hr) +
+                    "\tindex=" + std::to_string(i) + "\n";
+                continue;
+            }
+            failed("get_HWND_or_null", item_hr);
+            continue;
+        }
         source.window = reinterpret_cast<HWND>(handle);
         if (source.window) result.push_back(std::move(source));
     }
@@ -521,6 +532,15 @@ int Probe(const std::filesystem::path& control_root, HDESK desktop, HDESK origin
             if (!selection && GetTickCount64() + 1000 < deadline) {
                 report += "FIXTURE_WAIT\treason=expected-selection-pending\ttick=" + std::to_string(GetTickCount64()) + "\n";
                 continue;
+            }
+            if (!pulse.empty()) {
+                // An installed watcher can temporarily veil the fixture before the scoped run starts.
+                const auto observed = pulse::app::ObserveExplorerSource(source.window);
+                if (!pulse::app::UnchangedAvailableSource(observed, observed) ||
+                    ((observed.flags & LWA_ALPHA) && observed.alpha == 0)) {
+                    report += "FIXTURE_WAIT\treason=source-not-visible\ttick=" + std::to_string(GetTickCount64()) + "\n";
+                    continue;
+                }
             }
             report += "SOURCE_SCAN\tnumber=" + std::to_string(scan_number) + "\tstart=" + std::to_string(scan_started) +
                 "\telapsed_ms=" + std::to_string(GetTickCount64() - scan_started) + "\taccepted_fixture=1\n";

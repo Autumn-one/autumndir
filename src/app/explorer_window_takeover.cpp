@@ -22,6 +22,8 @@
 #include <shlwapi.h>
 #include <wrl/client.h>
 
+#include "shell_browser_window.h"
+
 #include <atomic>
 #include <cwchar>
 #include <algorithm>
@@ -672,6 +674,10 @@ private:
             SHANDLE_PTR handle = 0;
             const HRESULT handle_hr = browser->get_HWND(&handle);
             if (FAILED(handle_hr) || !handle) {
+                // ShellWindows can also contain embedded WebBrowser controls without an HWND.
+                if (IsEmbeddedShellBrowser(*browser.Get())) {
+                    TraceExplorerScope(shared_.scope, "shell-embedded-browser", handle_hr); continue;
+                }
                 TraceExplorerScope(shared_.scope, "shell-hwnd-failed", handle_hr); complete = false; continue;
             }
             fn(reinterpret_cast<HWND>(handle), browser.Get());
